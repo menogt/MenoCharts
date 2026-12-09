@@ -113,13 +113,29 @@ test("Kraken pairs are keyed by the names everyone else uses (BTC, DOGE), valued
 
 test("spot gold does not substitute a futures or token chart when OANDA is unavailable", async () => {
   calls.length = 0;
-  const r = await P.getCandles("XAUUSD", "1m", 50, { history: true });
-  assert.equal(r.symbol, "FX:XAUUSD");
-  assert.equal(r.feed.type, "spot-metal");
-  assert.equal(r.failed, true);
-  assert.deepEqual(r.candles, []);
-  assert.deepEqual(r.proxies.map((p) => p.symbol), ["YAHOO:GC=F", "BINANCE:PAXGUSDT"]);
-  assert.ok(!calls.some((h) => h.includes("yahoo.com") || h === "api.binance.com"));
+  const prevWs = globalThis.WebSocket;
+  globalThis.WebSocket = class {
+    constructor() {
+      setTimeout(() => {
+        this.onerror?.(new Error("offline"));
+        this.onclose?.();
+      }, 0);
+    }
+    send() {}
+    close() {}
+  };
+  try {
+    const r = await P.getCandles("XAUUSD", "1m", 50, { history: true });
+    assert.equal(r.symbol, "FX:XAUUSD");
+    assert.equal(r.feed.type, "spot-metal");
+    assert.equal(r.failed, true);
+    assert.deepEqual(r.candles, []);
+    assert.deepEqual(r.proxies.map((p) => p.symbol), ["YAHOO:GC=F", "BINANCE:PAXGUSDT"]);
+    assert.ok(!calls.some((h) => h.includes("yahoo.com") || h === "api.binance.com"));
+  } finally {
+    if (prevWs === undefined) delete globalThis.WebSocket;
+    else globalThis.WebSocket = prevWs;
+  }
 });
 
 test("XAUUSD, gold futures, and PAXG resolve as separate instrument types", async () => {
