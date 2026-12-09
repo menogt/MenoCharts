@@ -1,0 +1,16 @@
+node_modules/
+data/
+dist/
+target/
+video/
+*.tmp
+.DS_Store
+custom/signal-*.js
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.db
+*.db-wal
+*.db-shm

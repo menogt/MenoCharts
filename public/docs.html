@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Help &amp; Documentation · Meno Charts</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico?v=1.5.0">
+  <link rel="icon" type="image/png" sizes="256x256" href="/brand/meno-mark.png?v=1.5.0">
+  <style>
+    :root { color-scheme: dark; font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #131722; color: #d1d4dc; }
+    body { max-width: 860px; margin: 0 auto; padding: 28px 20px 64px; }
+    a { color: #5b8def; text-decoration: none; } a:hover { text-decoration: underline; }
+    h1 { margin: 12px 0 4px; font-size: 26px; color: #fff; }
+    h2 { margin-top: 30px; padding-bottom: 6px; border-bottom: 1px solid #2a2e39; font-size: 18px; color: #fff; }
+    p, li { color: #b9c2d3; }
+    code, kbd { background: #1e222d; border: 1px solid #2a2e39; padding: 1px 6px; border-radius: 4px; font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; color: #e2e8f0; }
+    table { width: 100%; border-collapse: collapse; margin: 12px 0 20px; font-size: 13.5px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #2a2e39; }
+    th { color: #9ca3af; font-weight: 600; background: #1e222d; }
+    .hero { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; margin: 14px 0 18px; }
+    .hero img { border-radius: 10px; border: 1px solid #2a2e39; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin: 12px 0; }
+    .card { background: #1e222d; border: 1px solid #2a2e39; border-radius: 8px; padding: 14px; }
+    .card strong { display: block; color: #fff; margin-bottom: 6px; }
+  </style>
+</head>
+<body>
+  <a href="/">← Back to Meno Charts</a>
+  <div class="hero">
+    <img src="/brand/meno-logo-full.png?v=1.5.0" alt="Meno Charts" height="72" style="background:#0f1420;padding:8px 14px">
+    <div>
+      <h1>Meno Charts Documentation (v1.5.0)</h1>
+      <p style="margin:4px 0 0">Local-first multi-pane charting, XAU/USD &amp; Forex workflow, FXReplay journal, and MT5 terminal.</p>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <strong>Spot Gold &amp; Forex Workflow</strong>
+      Search <code>FX:XAUUSD</code>, switch feeds per pane (Deriv, Biquote, OANDA) via the chart badge, enable <b>Asia · London · NY</b> session breaks in Settings, and size lots cleanly with the Pro Long/Short Position tool.
+    </div>
+    <div class="card">
+      <strong>FXReplay &amp; Prop-Firm Journal</strong>
+      Click <b>Replay</b> in the top bar → click a bar → jump to <code>Asia</code> / <code>London</code> / <code>NY</code> opens, place simulated Market/Limit/Stop orders, and track Daily Loss &amp; Max Drawdown inside the <b>Replay journal</b> bottom tab.
+    </div>
+    <div class="card">
+      <strong>Local MT5 Live Bridge</strong>
+      Run <code>python examples/mt5/meno_mt5_bridge.py</code> alongside your Windows MT5 terminal to chart exact broker candles at <code>MT5:XAUUSD</code> with zero third-party fees.
+    </div>
+  </div>
+
+  <h2>Workspace &amp; Drawing Navigation</h2>
+  <ul>
+    <li><b>Layout &amp; Sync Popover:</b> Open the grid layout button in the top bar for 1–16 panes plus Symbol, Interval, and Crosshair sync toggles.</li>
+    <li><b>Categorized Drawing Rail:</b> Click any of the 6 category icons on the left rail for your last-used tool, click its <code>›</code> corner arrow to pick any tool in that group, or use the top search icon to search all 75 tools.</li>
+    <li><b>Dockable Favorites Bar &amp; Magnet:</b> Toggle the Star icon to dock favorite tools on the chart edge, and cycle Magnet (<code>Off → Weak 18px → Strong OHLC</code>) for crisp wick snaps.</li>
+    <li><b>More (⋯) Menu:</b> Screenshot PNG, CSV export, Go to Date, and Keyboard Shortcuts remapper.</li>
+  </ul>
+
+  <h2>Essential Keyboard Shortcuts (Customizable in Settings → Hotkeys)</h2>
+  <table>
+    <thead><tr><th>Action</th><th>Shortcut</th><th>Action</th><th>Shortcut</th></tr></thead>
+    <tbody>
+      <tr><td>Zen / Focus Mode</td><td><kbd>Alt+Z</kbd></td><td>Trendline / Horizontal Line / Fib</td><td><kbd>Alt+T</kbd> / <kbd>Alt+H</kbd> / <kbd>Alt+F</kbd></td>
+      <tr><td>Toggle Right / Bottom Panels</td><td><kbd>Alt+W</kbd> / <kbd>Alt+B</kbd></td><td>Rectangle / Scale Log</td><td><kbd>Alt+Shift+R</kbd> / <kbd>Alt+L</kbd></td>
+      <tr><td>Hide Drawings Only (Keep Orders/Alerts)</td><td><kbd>Alt+D</kbd></td><td>Invert Scale / Go to Date</td><td><kbd>Alt+I</kbd> / <kbd>Alt+G</kbd></td>
+      <tr><td>Lock / Unlock Workspace</td><td><kbd>Alt+K</kbd></td><td>Cycle Timeframes</td><td><kbd>[</kbd> / <kbd>]</kbd></td>
+      <tr><td>Replay Step Back / Forward / Play</td><td><kbd>Shift+←</kbd> / <kbd>Shift+→</kbd> / <kbd>Shift+Space</kbd></td><td>Undo / Redo Drawing</td><td><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd></td>
+    </tbody>
+  </table>
+
+  <h2>Local Storage, Backups &amp; Security</h2>
+  <ul>
+    <li><b>Desktop Edition:</b> Charts, watchlists, alerts, templates, and cached market candles live locally in SQLite inside <code>%LOCALAPPDATA%\Meno Charts\data</code> (or <code>./data</code> from source). Back up that folder anytime.</li>
+    <li><b>Web / Limited Preview Edition:</b> Runs strictly read-only with respect to the host server; your personal drawings, templates, and replay journal stay private inside your browser.</li>
+    <li><b>Full Documentation:</b> See <code>docs/FULL-DOCUMENTATION.md</code> and <code>docs/meno-engine.md</code> included in the release bundle for API schemas and deployment guides.</li>
+  </ul>
+</body>
+</html>

@@ -1,0 +1,23 @@
+Meno Charts
+https://menopixels.studio | https://github.com/menogt/MenoCharts | https://www.youtube.com/@meno6767
+
+Copyright (c) 2026 Menaka / Meno Pixels. Released under the MIT License (see LICENSE).
+Originally derived from open-source MIT foundations (Copyright (c) 2026 Lewis Jackson),
+extensively expanded and maintained by Meno Pixels.
+
+Third-Party Charting Engine Attribution:
+This product includes TradingView Lightweight Charts(TM)
+(public/vendor/lightweight-charts.standalone.production.js),
+Copyright (c) 2026 TradingView, Inc., licensed under the Apache License 2.0
+(public/vendor/lightweight-charts.LICENSE) — https://www.tradingview.com/
+Per the Lightweight Charts notice guidelines, attribution and the clickable link to
+https://www.tradingview.com/ are displayed in Meno Charts' "About & Open Source Licenses"
+modal and in this NOTICE file.
+
+Meno Charts is an independent open-source project by Meno Pixels and is not affiliated with,
+endorsed by, or connected to TradingView, Inc.
+
+Market data comes from user-configured local broker terminals (MetaTrader 5 bridge) or
+optional public market endpoints (Binance, Coinbase, Kraken, Nasdaq, Yahoo Finance,
+Forex Factory, Deriv), each governed by its respective terms. Nothing in this software
+constitutes financial advice.

@@ -1,0 +1,31 @@
+{
+  "name": "meno-charts",
+  "version": "1.5.0",
+  "description": "Open-source market analysis terminal with local MetaTrader 5 bridge, 90+ indicators, 75+ drawing tools, strategy tester, bar replay, and paper trading.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Menaka / Meno Pixels <menakaperera903@gmail.com> (https://menopixels.studio)",
+  "homepage": "https://menopixels.studio",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/menogt/MenoCharts.git"
+  },
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "start": "node server.js --open",
+    "serve": "node server.js",
+    "test": "node --test test/indicators.test.js test/reference.test.js test/providers.test.js test/feeds.test.js test/feed-session.test.js test/series.test.js test/backtest.test.js test/server.test.js test/imports.test.js test/quant.test.js test/market-info.test.js test/drawings.test.js test/elliott.test.js test/workspaces.test.js test/resize.test.js test/watchlist.test.js test/look.test.js test/mt5-and-brand.test.js",
+    "test:live": "node --test test/live.test.js",
+    "build:releases": "node scripts/build-releases.mjs",
+    "doctor": "node scripts/doctor.js",
+    "compare": "node scripts/compare.js",
+    "smoke": "node scripts/smoke.js",
+    "check": "node scripts/check.js",
+    "launch": "node scripts/launch.js",
+    "stop": "node scripts/stop.js",
+    "setup": "node scripts/setup.js"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,565 @@
+#!/usr/bin/env node
+// Builds all distribution packages for Meno Charts v1.5.0:
+//   Software 1 — Standard Edition (API feeds default, switchable to MT5 Bridge):
+//     - dist/MenoCharts-Standard-Desktop-1.5.0-x64/
+//     - dist/MenoCharts-Standard-Portable-1.5.0-x64.zip
+//     - dist/MenoCharts-Standard-Setup-1.5.0-x64.exe
+//     - dist/MenoCharts-Standard-Web-1.5.0.zip
+//   Software 2 — MT5 Bridge Edition (MT5 Bridge default, bundled MQL5 EA + Python bridge):
+//     - dist/MenoCharts-MT5-Desktop-1.5.0-x64/
+//     - dist/MenoCharts-MT5-Portable-1.5.0-x64.zip
+//     - dist/MenoCharts-MT5-Setup-1.5.0-x64.exe
+
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+const VERSION = pkg.version;
+const DIST = path.join(ROOT, "dist");
+const CSC = path.join(process.env.WINDIR || "C:\\Windows", "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
+const ICON_PATH = path.join(ROOT, "windows", "meno.ico");
+
+function copyRecursive(src, dest) {
+  fs.cpSync(src, dest, { recursive: true, force: true });
+}
+
+function zipDir(srcDir, zipPath) {
+  fs.rmSync(zipPath, { force: true });
+  execFileSync(
+    "powershell",
+    [
+      "-NoProfile",
+      "-Command",
+      `Compress-Archive -Path '${srcDir.replace(/'/g, "''")}\\*' -DestinationPath '${zipPath.replace(/'/g, "''")}' -CompressionLevel Optimal -Force`,
+    ],
+    { stdio: "inherit" },
+  );
+}
+
+function findNodeBinary() {
+  const candidates = [
+    path.join(process.env.LOCALAPPDATA || "", "Programs", "Meno Charts", "node.exe"),
+    process.execPath,
+  ];
+  return candidates.find((p) => p && fs.existsSync(p));
+}
+
+function findNodeLicense() {
+  const local = path.join(process.env.LOCALAPPDATA || "", "Programs", "Meno Charts", "NODE-LICENSE.txt");
+  if (fs.existsSync(local)) return fs.readFileSync(local, "utf8");
+  return `Node.js runtime bundled under the MIT License (https://github.com/nodejs/node/blob/main/LICENSE).\n`;
+}
+
+function copyCoreTree(targetAppDir, { includeCustom = true } = {}) {
+  for (const item of ["public", "lib", "engine", "server.js", "package.json", "LICENSE", "NOTICE", "README.md"]) {
+    const s = path.join(ROOT, item);
+    if (fs.existsSync(s)) copyRecursive(s, path.join(targetAppDir, item));
+  }
+  if (includeCustom) {
+    const customDir = path.join(targetAppDir, "custom");
+    fs.mkdirSync(customDir, { recursive: true });
+    const sample = path.join(ROOT, "custom", "ema-ribbon-squeeze.js");
+    if (fs.existsSync(sample)) {
+      fs.copyFileSync(sample, path.join(customDir, "ema-ribbon-squeeze.js"));
+    }
+  }
+}
+
+function patchEditionModule(targetAppDir, { buildEdition, defaultFeedMode, editionLabel }) {
+  const eng = `export const BUILD_EDITION = ${JSON.stringify(buildEdition)};
+export const SEALED_DEMO = false;
+export const DEFAULT_FEED_MODE = ${JSON.stringify(defaultFeedMode)};
+export const EDITION_LABEL = ${JSON.stringify(editionLabel)};
+export const MAX_INDICATORS_FULL = 10;
+export const DEMO_LIMITS = Object.freeze({
+  maxPanes: 2,
+  maxIndicators: 3,
+  maxBars: 1500,
+  maxWsSubs: 4,
+  maxWsPerIp: 2,
+  allowCsvExport: false,
+  allowServerBacktest: false,
+});
+`;
+  fs.writeFileSync(path.join(targetAppDir, "engine", "build-edition.js"), eng, "utf8");
+
+  const pub = `export const EDITION = ${JSON.stringify(buildEdition)};
+export const DEMO_LOCKED = false;
+export const DEFAULT_FEED_MODE = ${JSON.stringify(defaultFeedMode)};
+export const EDITION_LABEL = ${JSON.stringify(editionLabel)};
+export const MAX_INDICATORS_FULL = 10;
+export const DEMO_LIMITS = Object.freeze({
+  maxPanes: 2,
+  maxIndicators: 3,
+  maxBars: 1500,
+  allowCsvExport: false,
+  allowServerBacktest: false,
+});
+`;
+  fs.writeFileSync(path.join(targetAppDir, "public", "js", "edition.js"), pub, "utf8");
+}
+
+function generateLauncherCs({ appTitle, dataFolder, mutexName, version, defaultPort }) {
+  const baseCs = fs.readFileSync(path.join(ROOT, "windows", "MenoCharts.cs"), "utf8");
+  return baseCs
+    .replace(/\[assembly: AssemblyTitle\(".*?"\)\]/, `[assembly: AssemblyTitle(${JSON.stringify(appTitle)})]`)
+    .replace(/\[assembly: AssemblyProduct\(".*?"\)\]/, `[assembly: AssemblyProduct(${JSON.stringify(appTitle)})]`)
+    .replace(/\[assembly: AssemblyCompany\(".*?"\)\]/, `[assembly: AssemblyCompany("Meno Pixels")]`)
+    .replace(/\[assembly: AssemblyVersion\(".*?"\)\]/, `[assembly: AssemblyVersion("${version}.0")]`)
+    .replace(/internal const string Title = ".*?";/, `internal const string Title = ${JSON.stringify(appTitle)};`)
+    .replace(/"Meno Charts"\);/, `${JSON.stringify(dataFolder)});`)
+    .replace(/Local\\\\MenoChartsDesktop-Check/, `Local\\\\${mutexName}-Check`)
+    .replace(/Local\\\\MenoChartsDesktop-Reopen/, `Local\\\\${mutexName}-Reopen`)
+    .replace(/Local\\\\MenoChartsDesktop"/, `Local\\\\${mutexName}"`)
+    .replace(/start\.EnvironmentVariables\["PORT"\] = "3777";/, `start.EnvironmentVariables["PORT"] = ${JSON.stringify(String(defaultPort))};`);
+}
+
+function generateInstallerCs({ appTitle, installFolder, exeName, version }) {
+  return `using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.IO.Compression;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+[assembly: AssemblyTitle(${JSON.stringify(appTitle + " Setup")})]
+[assembly: AssemblyProduct(${JSON.stringify(appTitle)})]
+[assembly: AssemblyCompany("Meno Pixels")]
+[assembly: AssemblyVersion("${version}.0")]
+
+internal static class SetupProgram
+{
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        bool silent = false;
+        foreach (string a in args)
+        {
+            if (a.Equals("/S", StringComparison.OrdinalIgnoreCase) || a.Equals("--silent", StringComparison.OrdinalIgnoreCase))
+                silent = true;
+        }
+        string targetDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Programs",
+            ${JSON.stringify(installFolder)}
+        );
+        if (silent)
+        {
+            InstallTo(targetDir, null);
+            return 0;
+        }
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        Application.Run(new SetupForm(targetDir));
+        return 0;
+    }
+
+    internal static void InstallTo(string targetDir, Action<string> report)
+    {
+        if (report != null) report("Stopping any running instances...");
+        KillByExeName(${JSON.stringify(path.basename(exeName, ".exe"))});
+
+        string tmpZip = Path.Combine(Path.GetTempPath(), "meno-setup-" + Guid.NewGuid().ToString("N") + ".zip");
+        try
+        {
+            if (report != null) report("Unpacking release files...");
+            using (Stream res = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
+            {
+                if (res == null) throw new InvalidOperationException("Embedded installer payload missing.");
+                using (FileStream fs = File.Create(tmpZip)) res.CopyTo(fs);
+            }
+            Directory.CreateDirectory(targetDir);
+            using (ZipArchive arc = ZipFile.OpenRead(tmpZip))
+            {
+                string rootFull = Path.GetFullPath(targetDir) + Path.DirectorySeparatorChar;
+                foreach (ZipArchiveEntry entry in arc.Entries)
+                {
+                    if (String.IsNullOrEmpty(entry.Name)) continue;
+                    string dest = Path.GetFullPath(Path.Combine(targetDir, entry.FullName));
+                    if (!dest.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase)) continue;
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    entry.ExtractToFile(dest, true);
+                }
+            }
+
+            if (report != null) report("Creating Start Menu & Desktop shortcuts...");
+            string exePath = Path.Combine(targetDir, ${JSON.stringify(exeName)});
+            string startMenu = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), ${JSON.stringify(appTitle + ".lnk")});
+            string desktop = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), ${JSON.stringify(appTitle + ".lnk")});
+            CreateShortcut(startMenu, exePath, targetDir);
+            CreateShortcut(desktop, exePath, targetDir);
+        }
+        finally
+        {
+            try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
+        }
+    }
+
+    private static void KillByExeName(string name)
+    {
+        try
+        {
+            foreach (var p in Process.GetProcessesByName(name))
+            {
+                try { if (!p.HasExited) { p.Kill(); p.WaitForExit(1500); } } catch { }
+            }
+        }
+        catch { }
+    }
+
+    private static void CreateShortcut(string lnkPath, string targetExe, string workDir)
+    {
+        try
+        {
+            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null) return;
+            dynamic shell = Activator.CreateInstance(shellType);
+            dynamic sc = shell.CreateShortcut(lnkPath);
+            sc.TargetPath = targetExe;
+            sc.WorkingDirectory = workDir;
+            sc.IconLocation = targetExe + ",0";
+            sc.Save();
+            Marshal.FinalReleaseComObject(sc);
+            Marshal.FinalReleaseComObject(shell);
+        }
+        catch { }
+    }
+}
+
+internal sealed class SetupForm : Form
+{
+    private readonly string targetDir;
+    private readonly Label statusLabel;
+    private readonly ProgressBar bar;
+    private readonly Button installBtn;
+    private readonly Button closeBtn;
+
+    internal SetupForm(string targetDir)
+    {
+        this.targetDir = targetDir;
+        Text = ${JSON.stringify(appTitle + " v" + version + " Setup")};
+        Width = 460;
+        Height = 230;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        StartPosition = FormStartPosition.CenterScreen;
+        BackColor = Color.FromArgb(19, 23, 34);
+        ForeColor = Color.FromArgb(229, 231, 235);
+        try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+        var title = new Label {
+            Text = ${JSON.stringify(appTitle + " (v" + version + ")")},
+            Font = new Font("Segoe UI", 13, FontStyle.Bold),
+            AutoSize = true,
+            Location = new Point(22, 18),
+        };
+        var dest = new Label {
+            Text = "Install folder: " + targetDir,
+            Font = new Font("Segoe UI", 9),
+            ForeColor = Color.FromArgb(156, 163, 175),
+            AutoSize = false,
+            Size = new Size(405, 34),
+            Location = new Point(22, 52),
+        };
+        statusLabel = new Label {
+            Text = "Ready to install. MIT Open Source · by Meno Pixels (menopixels.studio)",
+            Font = new Font("Segoe UI", 9),
+            AutoSize = false,
+            Size = new Size(405, 22),
+            Location = new Point(22, 92),
+        };
+        bar = new ProgressBar {
+            Style = ProgressBarStyle.Marquee,
+            Visible = false,
+            Size = new Size(400, 18),
+            Location = new Point(22, 120),
+        };
+        installBtn = new Button {
+            Text = "Install & Launch",
+            BackColor = Color.FromArgb(41, 98, 255),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+            Size = new Size(140, 32),
+            Location = new Point(282, 148),
+        };
+        installBtn.FlatAppearance.BorderSize = 0;
+        closeBtn = new Button {
+            Text = "Cancel",
+            BackColor = Color.FromArgb(30, 34, 45),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Size = new Size(88, 32),
+            Location = new Point(186, 148),
+        };
+        closeBtn.Click += delegate { Close(); };
+        installBtn.Click += async delegate { await RunInstall(); };
+        Controls.AddRange(new Control[] { title, dest, statusLabel, bar, installBtn, closeBtn });
+    }
+
+    private async Task RunInstall()
+    {
+        installBtn.Enabled = false;
+        closeBtn.Enabled = false;
+        bar.Visible = true;
+        try
+        {
+            await Task.Run(() => SetupProgram.InstallTo(targetDir, msg =>
+                BeginInvoke((Action)(() => { statusLabel.Text = msg; }))));
+            string exePath = Path.Combine(targetDir, ${JSON.stringify(exeName)});
+            if (File.Exists(exePath))
+                Process.Start(new ProcessStartInfo(exePath) { WorkingDirectory = targetDir, UseShellExecute = true });
+            Close();
+        }
+        catch (Exception ex)
+        {
+            bar.Visible = false;
+            installBtn.Enabled = true;
+            closeBtn.Enabled = true;
+            MessageBox.Show(ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+}
+`;
+}
+
+function compileCsharp(csCode, outExe, { refs = [], resourceZip = null } = {}) {
+  const stage = fs.mkdtempSync(path.join(os.tmpdir(), "meno-csc-"));
+  const csPath = path.join(stage, "prog.cs");
+  fs.writeFileSync(csPath, csCode, "utf8");
+  const args = [
+    "/nologo",
+    "/target:winexe",
+    "/platform:x64",
+    "/optimize+",
+    "/codepage:65001",
+    `/out:${outExe}`,
+    `/win32icon:${ICON_PATH}`,
+    ...refs.map((r) => `/reference:${r}`),
+    ...(resourceZip ? [`/resource:${resourceZip},payload.zip`] : []),
+    csPath,
+  ];
+  try {
+    execFileSync(CSC, args, { stdio: "inherit" });
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+function buildDesktopEdition({
+  slug,
+  appTitle,
+  installFolder,
+  dataFolder,
+  exeName,
+  mutexName,
+  defaultPort,
+  buildEdition,
+  defaultFeedMode,
+  editionLabel,
+}) {
+  const desktopDir = path.join(DIST, `MenoCharts-${slug}-Desktop-${VERSION}-x64`);
+  const appDir = path.join(desktopDir, "app");
+  fs.rmSync(desktopDir, { recursive: true, force: true });
+  fs.mkdirSync(appDir, { recursive: true });
+
+  copyCoreTree(appDir);
+  patchEditionModule(appDir, { buildEdition, defaultFeedMode, editionLabel });
+
+  const docsDst = path.join(desktopDir, "docs");
+  copyRecursive(path.join(ROOT, "docs"), docsDst);
+
+  const mt5Dst = path.join(desktopDir, "mt5-bridge");
+  copyRecursive(path.join(ROOT, "examples", "mt5"), mt5Dst);
+
+  const nodeBin = findNodeBinary();
+  if (!nodeBin) throw new Error("node.exe not found to bundle Desktop edition.");
+  fs.copyFileSync(nodeBin, path.join(desktopDir, "node.exe"));
+  fs.writeFileSync(path.join(desktopDir, "NODE-LICENSE.txt"), findNodeLicense(), "utf8");
+  fs.writeFileSync(
+    path.join(desktopDir, "Start Meno Charts (Console).bat"),
+    `@echo off\r\ncd /d "%~dp0app"\r\n"%~dp0node.exe" server.js --open\r\npause\r\n`,
+    "utf8",
+  );
+
+  const launcherExe = path.join(desktopDir, exeName);
+  const launcherCs = generateLauncherCs({ appTitle, dataFolder, mutexName, version: VERSION, defaultPort });
+  compileCsharp(launcherCs, launcherExe, {
+    refs: ["System.Drawing.dll", "System.Windows.Forms.dll"],
+  });
+
+  const portableZip = path.join(DIST, `MenoCharts-${slug}-Portable-${VERSION}-x64.zip`);
+  zipDir(desktopDir, portableZip);
+
+  const setupExe = path.join(DIST, `MenoCharts-${slug}-Setup-${VERSION}-x64.exe`);
+  const installerCs = generateInstallerCs({ appTitle, installFolder, exeName, version: VERSION });
+  compileCsharp(installerCs, setupExe, {
+    refs: ["Microsoft.CSharp.dll", "System.Drawing.dll", "System.Windows.Forms.dll", "System.IO.Compression.dll", "System.IO.Compression.FileSystem.dll"],
+    resourceZip: portableZip,
+  });
+
+  return { desktopDir, portableZip, setupExe };
+}
+
+function buildWebEdition() {
+  const webDir = path.join(DIST, "meno-charts-standard-web");
+  fs.rmSync(webDir, { recursive: true, force: true });
+  fs.mkdirSync(webDir, { recursive: true });
+
+  copyCoreTree(webDir, { includeCustom: false });
+  patchEditionModule(webDir, {
+    buildEdition: "web",
+    defaultFeedMode: "api",
+    editionLabel: "Standard Web Edition",
+  });
+  copyRecursive(path.join(ROOT, "docs"), path.join(webDir, "docs"));
+  copyRecursive(path.join(ROOT, "examples", "mt5"), path.join(webDir, "examples", "mt5"));
+
+  const webPkg = {
+    name: pkg.name,
+    version: VERSION,
+    description: `${pkg.description} (Standard Web Edition)`,
+    type: "module",
+    engines: pkg.engines,
+    scripts: { start: "node start-web.js" },
+    license: "MIT",
+  };
+  fs.writeFileSync(path.join(webDir, "package.json"), JSON.stringify(webPkg, null, 2));
+
+  fs.writeFileSync(
+    path.join(webDir, "start-web.js"),
+    `import os from "node:os";
+import path from "node:path";
+
+process.env.MENO_WEB_MODE ||= "1";
+process.env.HOST ||= "0.0.0.0";
+process.env.PORT ||= "3000";
+process.env.QT_DATA_DIR ||= path.join(os.tmpdir(), "meno-charts-web-cache");
+
+const { start } = await import("./server.js");
+const { port } = await start(Number(process.env.PORT));
+console.log(\`Meno Charts Standard Web Edition (\${${JSON.stringify(VERSION)}}) listening on \${process.env.HOST}:\${port}\`);
+`,
+  );
+
+  fs.writeFileSync(
+    path.join(webDir, "Dockerfile"),
+    `FROM node:22-alpine
+WORKDIR /app
+COPY --chown=node:node . /app
+USER node
+EXPOSE 3000
+ENV NODE_ENV=production MENO_WEB_MODE=1 MENO_SAFE_WEB_FEEDS=1 HOST=0.0.0.0 PORT=3000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD wget -qO- http://127.0.0.1:3000/api/v1/health || exit 1
+CMD ["node", "start-web.js"]
+`,
+  );
+
+  fs.writeFileSync(
+    path.join(webDir, "render.yaml"),
+    `services:
+  - type: web
+    name: meno-charts-web
+    env: node
+    plan: free
+    buildCommand: "true"
+    startCommand: "node start-web.js"
+    envVars:
+      - key: MENO_WEB_MODE
+        value: "1"
+      - key: MENO_SAFE_WEB_FEEDS
+        value: "1"
+      - key: HOST
+        value: "0.0.0.0"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: ALLOWED_HOSTS
+        value: "*.onrender.com"
+`,
+  );
+
+  fs.writeFileSync(
+    path.join(webDir, ".env.example"),
+    `# Meno Charts Standard Web Edition environment variables
+MENO_WEB_MODE=1
+# Set MENO_SAFE_WEB_FEEDS=1 on public servers to disable Yahoo/Nasdaq/ForexFactory scraping
+MENO_SAFE_WEB_FEEDS=1
+HOST=0.0.0.0
+PORT=3000
+TRUST_PROXY=1
+
+ALLOWED_HOSTS=charts.menopixels.studio
+ALLOWED_ORIGINS=https://charts.menopixels.studio
+
+# Optional server-side licensed market data keys (never exposed to browsers)
+# ALPACA_KEY_ID=
+# ALPACA_SECRET_KEY=
+# ALPACA_FEED=iex
+# POLYGON_API_KEY=
+# OANDA_TOKEN=
+# OANDA_ACCOUNT=practice
+`,
+  );
+
+  fs.writeFileSync(
+    path.join(webDir, "DEPLOY-WEB.md"),
+    `# Deploying Meno Charts Standard Web Edition (${VERSION})
+
+- Built by **Menaka / Meno Pixels** ([menopixels.studio](https://menopixels.studio)) · [GitHub](https://github.com/menogt/MenoCharts)
+- **Max 10 indicators per chart**, **16-pane layouts**, **Strategy Tester**, **Screener**, and **5,000-bar depth** enabled.
+- \`MENO_WEB_MODE=1\` isolates visitor state to browser \`localStorage\` and disables host writes / custom JS execution.
+- Set \`MENO_SAFE_WEB_FEEDS=1\` (enabled in Docker/Render templates) on public websites to disable third-party scraped feeds.
+`,
+  );
+
+  const webZip = path.join(DIST, `MenoCharts-Standard-Web-${VERSION}.zip`);
+  zipDir(webDir, webZip);
+  return { webDir, webZip };
+}
+
+fs.mkdirSync(DIST, { recursive: true });
+if (!fs.existsSync(CSC)) {
+  throw new Error(`C# compiler not found at ${CSC}`);
+}
+
+const std = buildDesktopEdition({
+  slug: "Standard",
+  appTitle: "Meno Charts",
+  installFolder: "Meno Charts",
+  dataFolder: "Meno Charts",
+  exeName: "Meno Charts.exe",
+  mutexName: "MenoChartsDesktop",
+  defaultPort: 3777,
+  buildEdition: "full",
+  defaultFeedMode: "api",
+  editionLabel: "Standard Edition",
+});
+
+const mt5 = buildDesktopEdition({
+  slug: "MT5",
+  appTitle: "Meno Charts MT5",
+  installFolder: "Meno Charts MT5",
+  dataFolder: "Meno Charts MT5",
+  exeName: "Meno Charts MT5.exe",
+  mutexName: "MenoChartsMT5Desktop",
+  defaultPort: 3778,
+  buildEdition: "mt5",
+  defaultFeedMode: "mt5",
+  editionLabel: "MT5 Bridge Edition",
+});
+
+const web = buildWebEdition();
+
+console.log("\n=== All Meno Charts v" + VERSION + " Software Releases Complete ===");
+console.log("Software 1 (Standard Setup):   ", std.setupExe);
+console.log("Software 1 (Standard Portable):", std.portableZip);
+console.log("Software 1 (Standard Web Zip): ", web.webZip);
+console.log("Software 2 (MT5 Setup):        ", mt5.setupExe);
+console.log("Software 2 (MT5 Portable):     ", mt5.portableZip);
