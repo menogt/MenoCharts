@@ -171,6 +171,8 @@ export class MarketDb {
           seen_ms = excluded.seen_ms
       `),
       feedsForSymbolTf: this.db.prepare("SELECT * FROM feeds WHERE symbol = ? AND tf = ? ORDER BY verified_at DESC"),
+      feedsForSymbol: this.db.prepare("SELECT * FROM feeds WHERE symbol = ? ORDER BY updated_at DESC"),
+      feedsForSymbolById: this.db.prepare("SELECT * FROM feeds WHERE symbol = ? AND feed_id = ? ORDER BY updated_at DESC"),
       statFeeds: this.db.prepare("SELECT COUNT(*) AS n FROM feeds"),
       statCandles: this.db.prepare("SELECT COUNT(*) AS n FROM candles"),
     };
@@ -371,6 +373,26 @@ export class MarketDb {
       low: r.low,
       close: r.close,
       volume: r.volume,
+    }));
+  }
+
+  ensureRoute(routeKey, hash, seenMs = Date.now()) {
+    const cur = this._stmts.getRoute.get(routeKey);
+    if (!cur || cur.seen_ms <= seenMs) {
+      this._stmts.upsertRoute.run(routeKey, hash, seenMs);
+    }
+  }
+
+  listSymbolFeeds(symbol, feedId = null) {
+    const rows = feedId
+      ? this._stmts.feedsForSymbolById.all(symbol, feedId)
+      : this._stmts.feedsForSymbol.all(symbol);
+    return rows.map((row) => ({
+      datasetHash: row.dataset_hash,
+      tf: row.tf,
+      venue: row.venue,
+      verifiedAt: row.verified_at,
+      snapshot: this._rowToSnapshot(row, []),
     }));
   }
 

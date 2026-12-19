@@ -102,6 +102,7 @@ export class DrawingLayer {
     const id = this.selected?.id;
     this.items = items || [];
     this.selected = id && this.items.find((d) => d.id === id) || null;
+    this.pane?.drawingToolbar?.sync?.(this.selected);
     this.update();
   }
 
@@ -115,7 +116,17 @@ export class DrawingLayer {
   }
 
   geometry(d, points) {
-    if (points.some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y))) return [];
+    if (!points.length) return [];
+    if (d.type === "hline") {
+      if (!Number.isFinite(points[0]?.y)) return [];
+    } else if (d.type === "vline") {
+      if (!Number.isFinite(points[0]?.x)) return [];
+    } else if (d.type === "hray") {
+      if (!Number.isFinite(points[0]?.y)) return [];
+      if (!Number.isFinite(points[0]?.x)) points = [{ ...points[0], x: 0 }, ...points.slice(1)];
+    } else if (points.some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y))) {
+      return [];
+    }
     const { pane } = this, bars = pane.shown || [];
     const start = d.points[0]?.time, end = d.points[1]?.time;
     let entry = this.cache.get(d);
@@ -127,6 +138,7 @@ export class DrawingLayer {
       ...this.size,
       draft: d === this.temp,
       bars,
+      step: pane?.step || 0,
       symbol: pane?.cfg?.symbol || "",
       positionDefaults: pane?.app?.settings?.positionDefaults || null,
       visible: pane.chart?.timeScale().getVisibleLogicalRange(),

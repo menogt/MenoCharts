@@ -134,6 +134,31 @@ export class App {
     if (!this.demoMode && !this.limitedTest) this.listenAlerts();
     this.checkHealth();
     setInterval(() => this.checkHealth(), 60000);
+    if (typeof window !== "undefined") {
+      const flushOnLeave = () => {
+        if (!this.saveTimer) return;
+        clearTimeout(this.saveTimer);
+        this.saveTimer = null;
+        this.state.panes = this.panes.map((p) => p.cfg);
+        this.state.active = this.panes.indexOf(this.active);
+        this.workspaces?.checkpoint();
+        const snapshot = structuredClone(this.state);
+        if (this.demoMode && typeof localStorage !== "undefined") {
+          try { localStorage.setItem("meno-demo-state", JSON.stringify(snapshot)); } catch { /* quota */ }
+          return;
+        }
+        try {
+          fetch("/api/v1/state", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json", "x-qt": "1" },
+            body: JSON.stringify(snapshot),
+            keepalive: true,
+          });
+        } catch { /* ignore */ }
+      };
+      window.addEventListener("pagehide", flushOnLeave);
+      window.addEventListener("beforeunload", flushOnLeave);
+    }
   }
 
   sanitizeState() {
@@ -161,10 +186,11 @@ export class App {
   }
 
   // ---------- persistence ----------
-  persist() {
+  persist(immediate = false) {
     this.state.panes = this.panes.map((p) => p.cfg);
     this.state.active = this.panes.indexOf(this.active);
     clearTimeout(this.saveTimer);
+    if (immediate) return this.flushState();
     this.saveTimer = setTimeout(() => this.flushState(), 400);
   }
 
@@ -205,13 +231,14 @@ export class App {
     return structuredClone(this.state.drawings[symbol] || []);
   }
   saveDrawings(symbol, items, record = true) {
+    if (!symbol) return;
     if (record) this.drawingHistory.record(symbol, this.state.drawings[symbol] || [], items);
     this.state.drawings[symbol] = structuredClone(items);
     for (const p of this.panes)
-      if (p.cfg.symbol === symbol && p.drawings.items !== items)
+      if ((p.drawingSymbol || p.cfg.symbol) === symbol && p.drawings.items !== items)
         p.drawings.setItems(this.getDrawings(symbol));
     this.objectTree?.render();
-    this.persist();
+    this.persist(true);
   }
 
   undoDrawings(direction) {

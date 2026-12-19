@@ -9,6 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - Repository developer workflow standards: `CHANGELOG.md`, GitHub Pull Request template, bug/feature Issue templates, and Git branching + Conventional Commits documentation in `CONTRIBUTING.md`.
 
+### Fixed
+- **Zero 10-Second Chart Resets & In-Place Indicator Updates:** Background polls and rolling candle-cap updates now preserve scrolled-back viewports, manual vertical zoom (`autoScale: false`), and update indicator series in-place without tearing down sub-panes.
+- **Live MT5 Bridge WebSocket Push & Automatic Timeframe Resampling:** Routed `MT5:*` symbols directly through `/api/v1/ws`, preserved stored broker venues across ticks/bars, resampled missing higher MT5 timeframes on-the-fly from stored lower-timeframe bars, injected active server port into downloaded `MenoChartsBridge.mq5`, and fixed an undefined `base_url` bug in `examples/mt5/meno_mt5_bridge.py`.
+- **Drawing Persistence & Cross-Timeframe Accuracy (`5m` ↔ `1h`):** Fixed weekend/session gap step distortion, added linear extrapolation for far-offscreen anchors, prevented `hline`/`vline`/`hray` drop-offs, kept `AVWAP`/`volume-range`/`regression` anchored on containing higher-timeframe candles, saved `bars-pattern` time spacing, synced the floating Quick-Style Toolbar on item reloads, and persisted drawings immediately to SQLite plus `pagehide`/`beforeunload` flush.
+
 ## [1.5.0] - 2026-12-09
 
 ### Added

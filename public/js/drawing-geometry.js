@@ -60,6 +60,28 @@ export function barBounds(bars, start, end = Infinity) {
   return [lower(Math.min(start, end), false), lower(Math.max(start, end), true)];
 }
 
+// Like barBounds, but when an anchor timestamp drawn on a lower timeframe (e.g. 5m at 10:35)
+// lands inside a higher-timeframe candle (e.g. 1h at 10:00..11:00), include that containing bar
+// so AVWAP, Fixed Range Volume Profile, and Regression stay intact across timeframe switches.
+export function containingBarBounds(bars, start, end = Infinity, step = 0) {
+  let [from, to] = barBounds(bars, start, end);
+  if (!bars.length) return [from, to];
+  const lo = Math.min(start, end);
+  const hi = Math.max(start, end);
+  const barEnd = (i) => {
+    if (step > 0) return bars[i].time + step;
+    if (i + 1 < bars.length) return bars[i + 1].time;
+    return i > 0 ? bars[i].time + (bars[i].time - bars[i - 1].time) : bars[i].time;
+  };
+  if (from > 0 && bars[from - 1].time <= lo && barEnd(from - 1) > lo) {
+    from -= 1;
+  }
+  if (Number.isFinite(hi) && to <= from && from < bars.length && bars[from].time <= hi) {
+    to = from + 1;
+  }
+  return [from, to];
+}
+
 export function anchoredVwap(bars, from) {
   let vol = 0, weighted = 0;
   const values = [];
@@ -146,7 +168,7 @@ export function drawingGeometry(d, pts, env) {
   };
   const cache = (key, fn) => memo ? memo(key, fn) : fn();
   const selectedBars = (end) => {
-    const [from, to] = barBounds(bars, a.time, end);
+    const [from, to] = containingBarBounds(bars, a.time, end, env.step || 0);
     return bars.slice(from, to);
   };
 
@@ -217,7 +239,7 @@ export function drawingGeometry(d, pts, env) {
     const end = is("volume-anchor", "avwap") ? Infinity : b?.time;
     if (end == null) return commands;
     if (is("avwap")) {
-      const [from] = barBounds(bars, a.time);
+      const [from] = containingBarBounds(bars, a.time, Infinity, env.step || 0);
       const values = cache("vwap", () => anchoredVwap(bars, from));
       const start = Math.max(0, Math.floor(env.visible?.from ?? 0) - from - 2);
       const to = Math.min(values.length, Math.ceil(env.visible?.to ?? bars.length) - from + 3);
@@ -537,8 +559,24 @@ export function drawingGeometry(d, pts, env) {
       if (is("bars-pattern")) {
         const saved = d.pattern || cache("pattern", () => capturePattern(bars, a.time, b.time));
         if (!saved.length) break;
-        const base = saved[0].open, start = logical(c.time);
-        saved.forEach((bar, i) => drawBar(x(time(start + i)), ...[bar.open, bar.high, bar.low, bar.close].map((v) => c.price + v - base)));
+        const base = saved[0].open;
+        if (Number(d.patternStep) > 0) {
+          const pStep = Number(d.patternStep);
+          const nextX = x(c.time + pStep);
+          const timeSpacing = Number.isFinite(nextX) ? Math.max(2, Math.min(12, Math.abs(nextX - c.x) * 0.65)) : spacing;
+          saved.forEach((bar, i) => {
+            const px = x(c.time + i * pStep);
+            if (!Number.isFinite(px)) return;
+            const [yo, yh, yl, yc] = [bar.open, bar.high, bar.low, bar.close].map((v) => y(c.price + v - base));
+            if (px < -20 || px > width + 20 || [yo, yh, yl, yc].some((v) => v == null)) return;
+            const color = d.color || (bar.close >= bar.open ? GREEN : RED);
+            line(point(px, yh), point(px, yl), { color });
+            box(point(px - timeSpacing / 2, yo), point(px + timeSpacing / 2, yc === yo ? yc + 1 : yc), { color, fill: 0.34, hitFill: true });
+          });
+        } else {
+          const start = logical(c.time);
+          saved.forEach((bar, i) => drawBar(x(time(start + i)), ...[bar.open, bar.high, bar.low, bar.close].map((v) => c.price + v - base)));
+        }
       } else {
         for (let i = 1; i < pts.length; i++) {
           const open = pts[i - 1].price, close = pts[i].price;
