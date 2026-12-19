@@ -252,13 +252,13 @@ export function createV1Handler({ db, stateDb, wsServer, streamHub, bridgeContro
 
     if (pathname === "/api/v1/bridge/bars" && req.method === "POST") {
       checkBridgeAuth();
-      send(res, 201, ingestBridgeBars(db, await readBody(req, 25e6)));
+      send(res, 201, ingestBridgeBars(db, await readBody(req, 25e6), streamHub));
       return true;
     }
 
     if (pathname === "/api/v1/bridge/tick" && req.method === "POST") {
       checkBridgeAuth();
-      send(res, 200, ingestBridgeTick(db, wsServer, await readBody(req, 32e3)));
+      send(res, 200, ingestBridgeTick(db, wsServer, await readBody(req, 32e3), streamHub));
       return true;
     }
 

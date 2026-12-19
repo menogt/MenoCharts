@@ -21,6 +21,15 @@ export function cleanMt5Symbol(raw) {
   return s;
 }
 
+function resolveBrokerVenue(db, clean, tf, broker) {
+  const trimmed = String(broker || "").trim();
+  if (trimmed && trimmed !== "MT5 Local") return trimmed.slice(0, 48);
+  const full = `MT5:${clean}`;
+  const stored = db?.listSymbolFeeds?.(full, "mt5-bridge") || [];
+  const exact = stored.find((r) => r.tf === tf) || stored[0];
+  return (exact?.venue || trimmed || "MT5 Local").slice(0, 48);
+}
+
 export function mt5Feed(symbol, tf, broker = "MT5 Local") {
   const clean = cleanMt5Symbol(symbol);
   const full = `MT5:${clean}`;
@@ -40,7 +49,7 @@ export function mt5RouteKey(symbol, tf) {
   return JSON.stringify([full, tf, "auto", null]);
 }
 
-export function ingestBridgeBars(db, { symbol, tf = "1h", bars, broker = "MT5 Local" } = {}) {
+export function ingestBridgeBars(db, { symbol, tf = "1h", bars, broker = "MT5 Local" } = {}, streamHub = null) {
   const clean = cleanMt5Symbol(symbol);
   try { parseTf(tf); } catch (e) { throw bad(e.message); }
   if (!Array.isArray(bars) || !bars.length) {
@@ -56,7 +65,8 @@ export function ingestBridgeBars(db, { symbol, tf = "1h", bars, broker = "MT5 Lo
   if (!normalized.length) throw bad("No valid OHLC bars in payload.");
   normalized.sort((a, b) => a.time - b.time);
 
-  const feed = mt5Feed(clean, tf, broker);
+  const venue = resolveBrokerVenue(db, clean, tf, broker);
+  const feed = mt5Feed(clean, tf, venue);
   const routeKey = mt5RouteKey(clean, tf);
   const verifiedAt = new Date().toISOString();
   const saved = db.retainHistory(
@@ -72,6 +82,10 @@ export function ingestBridgeBars(db, { symbol, tf = "1h", bars, broker = "MT5 Lo
     },
     Math.max(normalized.length, 5000),
   );
+  const latest = saved.candles.at(-1);
+  if (latest) {
+    streamHub?.publishBridgeBar?.(clean, tf, feed, latest);
+  }
   return {
     ok: true,
     symbol: feed.requested,
@@ -79,11 +93,11 @@ export function ingestBridgeBars(db, { symbol, tf = "1h", bars, broker = "MT5 Lo
     venue: feed.venue,
     ingested: normalized.length,
     stored: saved.candles.length,
-    latestTime: saved.candles.at(-1)?.time ?? null,
+    latestTime: latest?.time ?? null,
   };
 }
 
-export function ingestBridgeTick(db, wsServer, { symbol, tf = "1m", bid, ask, mid, time, broker = "MT5 Local" } = {}) {
+export function ingestBridgeTick(db, wsServer, { symbol, tf = "1m", bid, ask, mid, time, broker = "MT5 Local" } = {}, streamHub = null) {
   const clean = cleanMt5Symbol(symbol);
   try { parseTf(tf); } catch (e) { throw bad(e.message); }
   const b = Number(bid), a = Number(ask);
@@ -98,7 +112,8 @@ export function ingestBridgeTick(db, wsServer, { symbol, tf = "1m", bid, ask, mi
   const ts = Number.isFinite(Number(time)) ? Math.floor(Number(time)) : Math.floor(Date.now() / 1000);
   const bucket = bucketStart(ts, tf);
 
-  const feed = mt5Feed(clean, tf, broker);
+  const venue = resolveBrokerVenue(db, clean, tf, broker);
+  const feed = mt5Feed(clean, tf, venue);
   const hash = datasetHash(feed);
   const prev = db.readCandles(hash, { limit: 1 }).at(-1);
   const bar =
@@ -114,6 +129,11 @@ export function ingestBridgeTick(db, wsServer, { symbol, tf = "1m", bid, ask, mi
       : { time: bucket, open: price, high: price, low: price, close: price, volume: 1 };
 
   db.upsertBar(feed, bar);
+  db.ensureRoute?.(mt5RouteKey(clean, tf), hash);
+  streamHub?.publishBridgeBar?.(clean, tf, feed, bar, {
+    ...(Number.isFinite(b) ? { bid: b } : {}),
+    ...(Number.isFinite(a) ? { ask: a } : {}),
+  });
   wsServer?.broadcastJson({
     type: "bridge-tick",
     symbol: feed.requested,
@@ -160,7 +180,10 @@ export function createBridgeController({ rootDir, portFn = () => 3777 } = {}) {
 
   function readEaSource() {
     const file = resolveBridgeFile("MenoChartsBridge.mq5");
-    return file ? fs.readFileSync(file, "utf8") : null;
+    if (!file) return null;
+    const raw = fs.readFileSync(file, "utf8");
+    const port = Number(portFn?.()) || 3777;
+    return port === 3777 ? raw : raw.replace(/http:\/\/127\.0\.0\.1:3777/g, `http://127.0.0.1:${port}`);
   }
 
   function status() {

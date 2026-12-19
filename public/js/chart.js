@@ -240,6 +240,7 @@ export class ChartPane {
   }
 
   makeMainSeries() {
+    this._indLayoutKey = null;
     for (const vp of this.vpPrims || []) { try { this.main?.detachPrimitive(vp); } catch { /* gone */ } }
     this.vpPrims = [];
     if (this.main) {
@@ -340,9 +341,27 @@ export class ChartPane {
       : 0;
   }
   get step() {
-    return this.times.length > 1
-      ? this.times.at(-1) - this.times.at(-2)
-      : parseTf(this.cfg.tf).seconds;
+    let tfSec = 0;
+    if (this.cfg?.tf) {
+      try { tfSec = parseTf(this.cfg.tf).seconds; } catch { tfSec = 0; }
+    }
+    const type = typeof this.displayType === "function" ? this.displayType() : this.cfg?.type;
+    if (tfSec > 0 && !["renko", "linebreak", "range", "kagi", "pnf"].includes(type)) {
+      return tfSec;
+    }
+    if (this.times?.length > 1) {
+      const start = Math.max(1, this.times.length - 20);
+      const deltas = [];
+      for (let i = start; i < this.times.length; i++) {
+        const d = this.times[i] - this.times[i - 1];
+        if (d > 0) deltas.push(d);
+      }
+      if (deltas.length) {
+        deltas.sort((a, b) => a - b);
+        return deltas[deltas.length >> 1];
+      }
+    }
+    return tfSec || 60;
   }
   toChart(t) {
     return t + this.shift;
@@ -353,8 +372,9 @@ export class ChartPane {
       t = utc + this.shift,
       n = T.length;
     if (!n) return null;
-    if (t <= T[0]) return (t - T[0]) / this.step;
-    if (t >= T[n - 1]) return n - 1 + (t - T[n - 1]) / this.step;
+    const step = this.step;
+    if (t <= T[0]) return (t - T[0]) / step;
+    if (t >= T[n - 1]) return n - 1 + (t - T[n - 1]) / step;
     let lo = 0,
       hi = n - 1;
     while (hi - lo > 1) {
@@ -362,26 +382,66 @@ export class ChartPane {
       if (T[m] <= t) lo = m;
       else hi = m;
     }
-    return lo + (t - T[lo]) / (T[hi] - T[lo]);
+    const span = T[hi] - T[lo];
+    if (span <= 0) return lo;
+    // Across weekend/session gaps, map the real bar duration [T[lo], T[lo]+step] onto [lo, lo+0.5]
+    // so lower-timeframe anchors near Friday close stay on the Friday bar instead of collapsing.
+    if (span > step * 1.5) {
+      const dt = t - T[lo];
+      if (dt <= step) return lo + 0.5 * (dt / step);
+      return lo + 0.5 + 0.5 * ((dt - step) / (span - step));
+    }
+    return lo + (t - T[lo]) / span;
   }
 
   timeOfLogical(l) {
     const T = this.times,
       n = T.length;
     if (!n) return null;
+    const step = this.step;
     let t;
-    if (l <= 0) t = T[0] + l * this.step;
-    else if (l >= n - 1) t = T[n - 1] + (l - (n - 1)) * this.step;
+    if (l <= 0) t = T[0] + l * step;
+    else if (l >= n - 1) t = T[n - 1] + (l - (n - 1)) * step;
     else {
       const i = Math.floor(l);
-      t = T[i] + (l - i) * (T[i + 1] - T[i]);
+      const frac = l - i;
+      const span = T[i + 1] - T[i];
+      if (span > step * 1.5) {
+        t = frac <= 0.5
+          ? T[i] + (frac / 0.5) * step
+          : T[i] + step + ((frac - 0.5) / 0.5) * (span - step);
+      } else {
+        t = T[i] + frac * span;
+      }
     }
     return t - this.shift;
   }
 
   timeToX(utc) {
     const l = this.logicalOf(utc);
-    return l == null ? null : this.chart.timeScale().logicalToCoordinate(l);
+    if (l == null || !this.chart) return null;
+    const ts = this.chart.timeScale();
+    const coord = ts.logicalToCoordinate(l);
+    if (Number.isFinite(coord)) return coord;
+    // Extrapolate linearly when Lightweight Charts returns null for far-offscreen logicals
+    // (e.g. a higher-TF drawing whose start anchor lies left of a lower-TF's loaded window).
+    const vis = ts.getVisibleLogicalRange?.();
+    const ref = vis ? Math.floor((vis.from + vis.to) / 2) : Math.max(0, this.times.length - 1);
+    const x0 = ts.logicalToCoordinate(ref);
+    const x1 = ts.logicalToCoordinate(ref + 1);
+    if (Number.isFinite(x0) && Number.isFinite(x1) && x1 !== x0) {
+      return x0 + (l - ref) * (x1 - x0);
+    }
+    return null;
+  }
+
+  scheduleDrawingsRepaint() {
+    this.drawings?.update?.();
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        if (!this.disposed) this.drawings?.update?.();
+      });
+    }
   }
 
   formatPrice(v) {
@@ -409,8 +469,10 @@ export class ChartPane {
     this.finishDrawingDrag?.();
     this.cancelDrawing();
     const requested = this.cfg.symbol, tf = this.cfg.tf;
+    const prevSymbol = this.drawingSymbol || this.feedSnapshot?.symbol || requested;
     this.restoreView = anchorTime || resumeReplayAt ? null : this.cfg.view;
     const same = this.feedSnapshot?.symbol === requested && this.feedSnapshot?.tf === tf;
+    const sameSymbol = prevSymbol === requested;
     this.stopLive();
     clearInterval(this.replayTimer);
     this.replay = null;
@@ -430,7 +492,9 @@ export class ChartPane {
       this.notes = [];
       this.bars = [];
       this.drawingSymbol = requested;
-      this.drawings.setItems(this.app.getDrawings(requested));
+      if (!sameSymbol || !this.drawings.items.length) {
+        this.drawings.setItems(this.app.getDrawings(requested));
+      }
       this.drawings.setOverlays([]);
       if (this.main) this.render(false);
     }
@@ -442,10 +506,11 @@ export class ChartPane {
         extended: Boolean(this.app.settings.extendedHours),
       });
       if (!this.isCurrentFeed(session)) return;
-      this.cfg.symbol = session.symbol = result.symbol;
-      this.drawingSymbol = result.symbol;
+      const resolvedSymbol = result.symbol || requested;
+      this.cfg.symbol = session.symbol = resolvedSymbol;
+      this.drawingSymbol = resolvedSymbol;
       this.loadingSymbol = false;
-      this.drawings.setItems(this.app.getDrawings(result.symbol));
+      this.drawings.setItems(this.app.getDrawings(resolvedSymbol));
       this.applyFeed(result, !keepView && !anchorTime && !resumeReplayAt);
       if (resumeReplayAt && this.bars.length > 1) {
         const sec = parseTf(tf).seconds;
@@ -455,6 +520,7 @@ export class ChartPane {
       } else if (anchorTime && this.shown.length) {
         this.goToDate(anchorTime);
       }
+      this.scheduleDrawingsRepaint();
       this.loadCompare(session);
       this.app.onPaneLoaded(this);
     } catch {
@@ -574,83 +640,106 @@ export class ChartPane {
   }
 
   render(resetView) {
-    this.lookNow = this.look();
-    const prevLen = this.shown.length;
-    const prevRange = this.chart.timeScale().getVisibleLogicalRange();
-    const atEnd =
-      prevRange && prevLen && prevRange.to >= prevLen - 3;
-    if (this.mainType !== this.displayType() || !!this.volume !== this.showVolume())
-      this.makeMainSeries();
-    this.shown = this.visibleBars();
-    this.times = this.shown.map((b) => this.toChart(b.time));
-    const last = this.shown.at(-1)?.close || 1;
-    const precision = last >= 100 ? 2 : last >= 1 ? 4 : last >= 0.01 ? 6 : 8;
-    this.main.applyOptions({
-      priceFormat: { type: "price", precision, minMove: 1 / 10 ** precision },
-    });
-    if (this.mainType === "baseline" && this.shown.length)
+    this._rendering = true;
+    try {
+      this.lookNow = this.look();
+      const prevShown = this.shown;
+      const prevLen = prevShown.length;
+      const prevFirstTime = prevShown[0]?.time ?? null;
+      const prevRange = this.chart.timeScale().getVisibleLogicalRange();
+      const atEnd = Boolean(prevRange && prevLen && prevRange.to >= prevLen - 3);
+      const rightScale = this.chart.priceScale("right");
+      const prevAutoScale = !resetView && typeof rightScale?.options === "function"
+        ? rightScale.options()?.autoScale
+        : undefined;
+      if (this.mainType !== this.displayType() || !!this.volume !== this.showVolume())
+        this.makeMainSeries();
+      this.shown = this.visibleBars();
+      this.times = this.shown.map((b) => this.toChart(b.time));
+      const last = this.shown.at(-1)?.close || 1;
+      const precision = last >= 100 ? 2 : last >= 1 ? 4 : last >= 0.01 ? 6 : 8;
       this.main.applyOptions({
-        baseValue: {
-          type: "price",
-          price: this.shown[Math.max(0, this.shown.length - 150)].close,
+        priceFormat: { type: "price", precision, minMove: 1 / 10 ** precision },
+      });
+      if (this.mainType === "baseline" && this.shown.length)
+        this.main.applyOptions({
+          baseValue: {
+            type: "price",
+            price: this.shown[Math.max(0, this.shown.length - 150)].close,
+          },
+        });
+      this.main.setData(this.shown.map((b) => this.pointFor(b)));
+      this.volume?.setData(this.shown.map((b) => this.volPoint(b)));
+      this.chart.applyOptions({
+        timeScale: {
+          timeVisible: isIntraday(this.cfg.tf),
+          secondsVisible: parseTf(this.cfg.tf).seconds < 60,
         },
       });
-    this.main.setData(this.shown.map((b) => this.pointFor(b)));
-    this.volume?.setData(this.shown.map((b) => this.volPoint(b)));
-    this.chart.applyOptions({
-      timeScale: {
-        timeVisible: isIntraday(this.cfg.tf),
-        secondsVisible: parseTf(this.cfg.tf).seconds < 60,
-      },
-    });
-    const scaleMode = this.cfg.compare.length
-      ? "percent"
-      : this.cfg.scaleMode || (this.cfg.log ? "log" : "normal");
-    const lwMode = {
-      normal: LW.PriceScaleMode.Normal,
-      log: LW.PriceScaleMode.Logarithmic,
-      percent: LW.PriceScaleMode.Percentage,
-      indexed: LW.PriceScaleMode.IndexedTo100,
-    }[scaleMode] ?? LW.PriceScaleMode.Normal;
-    this.chart.priceScale("right").applyOptions({
-      mode: lwMode,
-      invertScale: Boolean(this.cfg.invertScale),
-    });
-    this.renderCompare();
-    this.renderIndicators();
-    this.sessionBreaks?.update();
-    this.drawings.update();
-    if (this.shown.length && this.restoreView) {
-      const view = this.restoreView;
-      this.restoreView = null;
-      this.restoreViewport(view);
-    } else if (resetView && this.shown.length) {
-      this.chart.timeScale().setVisibleLogicalRange({
-        from: Math.max(0, this.shown.length - 160),
-        to: this.shown.length + 8,
+      const scaleMode = this.cfg.compare.length
+        ? "percent"
+        : this.cfg.scaleMode || (this.cfg.log ? "log" : "normal");
+      const lwMode = {
+        normal: LW.PriceScaleMode.Normal,
+        log: LW.PriceScaleMode.Logarithmic,
+        percent: LW.PriceScaleMode.Percentage,
+        indexed: LW.PriceScaleMode.IndexedTo100,
+      }[scaleMode] ?? LW.PriceScaleMode.Normal;
+      rightScale.applyOptions({
+        mode: lwMode,
+        invertScale: Boolean(this.cfg.invertScale),
+        ...(prevAutoScale === false ? { autoScale: false } : {}),
       });
-    } else if (!resetView && this.shown.length) {
-      const n = this.shown.length;
-      if (this.replay) {
-        const w = prevRange ? Math.max(20, prevRange.to - prevRange.from) : 160;
-        this.chart.timeScale().setVisibleLogicalRange({ from: n - w + 8, to: n + 8 });
-      } else if (prevRange) {
-        const delta = prevLen ? n - prevLen : 0;
-        if (delta > 0 && atEnd) {
-          this.chart.timeScale().setVisibleLogicalRange({
-            from: prevRange.from + delta,
-            to: prevRange.to + delta,
-          });
-        } else {
-          this.chart.timeScale().setVisibleLogicalRange(prevRange);
+      this.renderCompare();
+      this.renderIndicators(resetView);
+      this.sessionBreaks?.update();
+      if (this.shown.length && this.restoreView) {
+        const view = this.restoreView;
+        this.restoreView = null;
+        this.restoreViewport(view);
+      } else if (resetView && this.shown.length) {
+        this.chart.timeScale().setVisibleLogicalRange({
+          from: Math.max(0, this.shown.length - 160),
+          to: this.shown.length + 8,
+        });
+      } else if (!resetView && this.shown.length) {
+        const n = this.shown.length;
+        if (this.replay) {
+          const w = prevRange ? Math.max(20, prevRange.to - prevRange.from) : 160;
+          this.chart.timeScale().setVisibleLogicalRange({ from: n - w + 8, to: n + 8 });
+        } else if (prevRange && prevLen) {
+          if (atEnd) {
+            const rightGap = prevRange.to - (prevLen - 1);
+            const width = prevRange.to - prevRange.from;
+            const to = (n - 1) + rightGap;
+            this.chart.timeScale().setVisibleLogicalRange({ from: to - width, to });
+          } else {
+            let idxShift = 0;
+            if (prevFirstTime != null && this.shown[0]?.time != null) {
+              if (this.shown[0].time > prevFirstTime) {
+                const dropped = prevShown.findIndex((b) => b.time >= this.shown[0].time);
+                if (dropped > 0) idxShift = -dropped;
+              } else if (this.shown[0].time < prevFirstTime) {
+                const prepended = this.shown.findIndex((b) => b.time >= prevFirstTime);
+                if (prepended > 0) idxShift = prepended;
+              }
+            }
+            this.chart.timeScale().setVisibleLogicalRange({
+              from: prevRange.from + idxShift,
+              to: prevRange.to + idxShift,
+            });
+          }
         }
       }
+      this.scheduleDrawingsRepaint();
+      this.updateLegend();
+    } finally {
+      this._rendering = false;
     }
-    this.updateLegend();
   }
 
   saveViewport(range) {
-    if (!range || !this.times.length || this.loadingSymbol || this.restoreView || this.replay || this.disposed) return;
+    if (this._rendering || !range || !this.times.length || this.loadingSymbol || this.restoreView || this.replay || this.disposed) return;
     const from = Math.round(this.timeOfLogical(range.from)), to = Math.round(this.timeOfLogical(range.to));
     if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to ||
       (this.cfg.view?.from === from && this.cfg.view?.to === to)) return;
@@ -685,6 +774,7 @@ export class ChartPane {
     const from = Math.max(0, idx - half);
     const to = Math.min(n + 8, from + width);
     this.chart.timeScale().setVisibleLogicalRange({ from, to });
+    this.scheduleDrawingsRepaint();
     return true;
   }
 
@@ -802,20 +892,21 @@ export class ChartPane {
     this.render(false);
   }
 
-  renderIndicators() {
-    const prevStretch = this.chart.panes().map((p) => (typeof p.getStretchFactor === "function" ? p.getStretchFactor() : null));
-    for (const list of this.indSeries.values())
-      for (const s of list) {
-        try { this.chart.removeSeries(s); } catch { /* already gone */ }
-      }
-    this.indSeries.clear();
-    for (const vp of this.vpPrims || []) { try { this.main.detachPrimitive(vp); } catch { /* gone with the series */ } }
-    this.vpPrims = [];
-    while (this.chart.panes().length > 1) this.chart.removePane(this.chart.panes().length - 1);
-    this.indResults = {};
-    if (isStockPricePreview(this.feedSnapshot?.feed)) return;
-    this.mtf ||= {};
+  renderIndicators(resetView = false) {
     const bars = this.shown, n = bars.length;
+    const preview = isStockPricePreview(this.feedSnapshot?.feed);
+    if (preview) {
+      this._indLayoutKey = null;
+      for (const list of this.indSeries.values())
+        for (const s of list) { try { this.chart.removeSeries(s); } catch { /* already gone */ } }
+      this.indSeries.clear();
+      for (const vp of this.vpPrims || []) { try { this.main.detachPrimitive(vp); } catch { /* gone */ } }
+      this.vpPrims = [];
+      while (this.chart.panes().length > 1) this.chart.removePane(this.chart.panes().length - 1);
+      this.indResults = {};
+      return;
+    }
+    this.mtf ||= {};
     const timeAt = (i) => (i < n ? this.times[i] : this.times[n - 1] + (i - n + 1) * this.step);
     // indicators built on another indicator's output go after their source
     const byUid = new Map(this.cfg.indicators.map((x) => [x.uid, x]));
@@ -827,18 +918,27 @@ export class ChartPane {
       return parent ? 1 + depth(parent, seen) : 0;
     };
     const ordered = [...this.cfg.indicators].sort((x, y) => depth(x) - depth(y));
-    let paneIdx = 0;
-    const paneOf = {};
+
+    const computed = [];
+    const nextResults = {};
     const markers = [];
     const waves = [];
     const barColorAt = new Map();
+    let paneIdx = 0;
+    const paneOf = {};
+    let hasSpecial = false;
+    const sigParts = [];
+
     for (const ind of ordered) {
       const def = BY_ID[ind.id];
       if (!def) continue;
       let res;
       try { res = n ? this.computeIndicator(ind, bars) : {}; } catch (e) { res = { error: e.message }; }
-      this.indResults[ind.uid] = res;
-      if (ind.hidden || !n) continue;
+      nextResults[ind.uid] = res;
+      if (ind.hidden || !n) {
+        sigParts.push(`${ind.uid}:hidden`);
+        continue;
+      }
       if (res.waves) {
         for (const wave of res.waves) waves.push({
           type: wave.type,
@@ -849,6 +949,66 @@ export class ChartPane {
       if (res.markers && !ind.tf) markers.push(...res.markers);
       if (Array.isArray(res.barColors) && !ind.tf)
         res.barColors.forEach((c, i) => c && i < n && barColorAt.set(bars[i].time, c));
+      if (res.volumeProfile || res.rangeProfile || res.sessionProfile) hasSpecial = true;
+      const outs = def.outputs.filter((o) => Array.isArray(res[o.key]));
+      if (!outs.length) {
+        sigParts.push(`${ind.uid}:empty`);
+        continue;
+      }
+      const src = String(ind.params?.source || "");
+      const parentPane = src.startsWith("ind:") ? paneOf[src.split(":")[1]] : undefined;
+      const pane = parentPane !== undefined ? parentPane : def.overlay ? 0 : ++paneIdx;
+      paneOf[ind.uid] = pane;
+      const useLeft = pane === 0 && ind.scale === "left";
+      const colorSig = outs.map((o) => `${o.key}:${o.kind || "line"}:${ind.colors?.[o.key] || o.color}`).join(",");
+      sigParts.push(`${ind.uid}:${ind.id}:p${pane}:${useLeft ? "L" : "R"}:${colorSig}`);
+      computed.push({ ind, def, res, outs, parentPane, pane, useLeft });
+    }
+
+    const layoutKey = sigParts.join("|");
+    const recolor = ["candles", "hollow", "bars"].includes(this.cfg.type) ? barColorAt : new Map();
+    const canReusePanes =
+      !resetView &&
+      !hasSpecial &&
+      !recolor.size &&
+      !(this.barColorAt?.size) &&
+      this._indLayoutKey === layoutKey &&
+      this.indSeries.size === computed.length &&
+      computed.every(({ ind, outs }) => this.indSeries.get(ind.uid)?.length === outs.length);
+
+    this.indResults = nextResults;
+
+    if (canReusePanes) {
+      for (const { ind, res, outs } of computed) {
+        const list = this.indSeries.get(ind.uid);
+        for (let k = 0; k < outs.length; k++) {
+          const out = outs[k];
+          const vals = res[out.key];
+          list[k].setData(out.kind === "histogram" ? histData(vals, res.colors, timeAt, n) : lineData(vals, res.breaks, timeAt, n));
+        }
+      }
+      this.drawings.setOverlays(waves);
+      const all = [...markers, ...this.extraMarkers]
+        .map((m) => ({ ...m, time: this.toChart(m.time) }))
+        .filter((m) => !this.replay || m.time <= this.times.at(-1));
+      all.sort((x, y) => x.time - y.time);
+      this.markers.setMarkers(all);
+      return;
+    }
+
+    const prevStretch = this.chart.panes().map((p) => (typeof p.getStretchFactor === "function" ? p.getStretchFactor() : null));
+    for (const list of this.indSeries.values())
+      for (const s of list) {
+        try { this.chart.removeSeries(s); } catch { /* already gone */ }
+      }
+    this.indSeries.clear();
+    for (const vp of this.vpPrims || []) { try { this.main.detachPrimitive(vp); } catch { /* gone with the series */ } }
+    this.vpPrims = [];
+    while (this.chart.panes().length > 1) this.chart.removePane(this.chart.panes().length - 1);
+
+    for (const ind of ordered) {
+      const res = nextResults[ind.uid];
+      if (!res || ind.hidden || !n) continue;
       if (res.volumeProfile) {
         const vp = new VolumeProfile(this, res.volumeProfile);
         this.main.attachPrimitive(vp);
@@ -866,14 +1026,10 @@ export class ChartPane {
         this.main.attachPrimitive(sp);
         this.vpPrims.push(sp);
       }
-      const outs = def.outputs.filter((o) => Array.isArray(res[o.key]));
-      if (!outs.length) continue;
-      const src = String(ind.params?.source || "");
-      const parentPane = src.startsWith("ind:") ? paneOf[src.split(":")[1]] : undefined;
-      const pane = parentPane !== undefined ? parentPane : def.overlay ? 0 : ++paneIdx;
-      paneOf[ind.uid] = pane;
+    }
+
+    for (const { ind, def, res, outs, parentPane, pane, useLeft } of computed) {
       const list = [];
-      const useLeft = pane === 0 && ind.scale === "left";
       for (const out of outs) {
         const color = ind.colors?.[out.key] || out.color;
         const opts = {
@@ -898,11 +1054,11 @@ export class ChartPane {
           list[0].createPriceLine({ price: lv, color: css("--muted"), lineWidth: 1, lineStyle: LW.LineStyle.Dashed, axisLabelVisible: false });
       this.indSeries.set(ind.uid, list);
     }
+    this._indLayoutKey = hasSpecial ? null : layoutKey;
     this.drawings.setOverlays(waves);
     const hasLeft = ordered.some((ind) => !ind.hidden && ind.scale === "left" && BY_ID[ind.id]?.overlay);
     this.chart.applyOptions({ leftPriceScale: { visible: hasLeft, borderColor: css("--border") } });
     // candle colours from indicators (Pine's barcolor), only on charts drawn from the real bars
-    const recolor = ["candles", "hollow", "bars"].includes(this.cfg.type) ? barColorAt : new Map();
     if (recolor.size || this.barColorAt?.size) {
       this.barColorAt = recolor;
       this.main.setData(bars.map((b) => this.pointFor(b)));
@@ -1256,11 +1412,12 @@ export class ChartPane {
   }
 
   commitDrawing(item) {
-    const d = this.drawings, symbol = this.cfg.symbol;
+    const d = this.drawings, symbol = this.drawingSymbol || this.cfg.symbol;
     d.temp = null;
     d.update();
     if (item.type === "bars-pattern") {
       item.pattern = capturePattern(this.shown, item.points[0].time, item.points[1].time);
+      item.patternStep = this.step;
       if (!item.pattern.length) {
         this.flushPendingLiveSync();
         return this.app.toast("Select a range with candles.");
@@ -1289,7 +1446,7 @@ export class ChartPane {
       }
     }
     const save = (next) => {
-      if (symbol !== this.cfg.symbol || !this.app.panes.includes(this)) {
+      if (symbol !== (this.drawingSymbol || this.cfg.symbol) || !this.app.panes.includes(this)) {
         this.flushPendingLiveSync();
         return;
       }
@@ -1315,12 +1472,12 @@ export class ChartPane {
   }
 
   editSelectedDrawing(item = this.drawings.selected) {
-    const d = this.drawings, symbol = this.cfg.symbol;
+    const d = this.drawings, symbol = this.drawingSymbol || this.cfg.symbol;
     if (!item) return this.app.toast("Click a drawing first to select it.");
     if (item.locked) return this.app.toast("Unlock this drawing to edit it.");
     this.selectDrawing(item);
     editDrawing(this.app, item, { save: (next) => {
-      if (symbol !== this.cfg.symbol || !d.items.includes(item) || item.locked) return;
+      if (symbol !== (this.drawingSymbol || this.cfg.symbol) || !d.items.includes(item) || item.locked) return;
       for (const k of Object.keys(item)) {
         if (!(k in next)) delete item[k];
       }
@@ -1553,7 +1710,10 @@ export class ChartPane {
       if (item.points.some((p, i) => p.time !== orig[i].time || p.price !== orig[i].price)) {
         if (item.type === "bars-pattern" && (handle === 0 || handle === 1)) {
           const pattern = capturePattern(this.shown, item.points[0].time, item.points[1].time);
-          if (pattern.length) item.pattern = pattern;
+          if (pattern.length) {
+            item.pattern = pattern;
+            item.patternStep = this.step;
+          }
         }
         this.app.saveDrawings(symbol, d.items);
         d.update();
@@ -1577,7 +1737,7 @@ export class ChartPane {
     d.selected = null;
     d.update();
     this.drawingToolbar?.sync(null);
-    this.app.saveDrawings(this.cfg.symbol, d.items);
+    this.app.saveDrawings(this.drawingSymbol || this.cfg.symbol, d.items);
     return true;
   }
 
@@ -1588,7 +1748,7 @@ export class ChartPane {
     this.drawings.temp = null;
     this.drawings.update();
     this.drawingToolbar?.sync(null);
-    this.app.saveDrawings(this.cfg.symbol, this.drawings.items);
+    this.app.saveDrawings(this.drawingSymbol || this.cfg.symbol, this.drawings.items);
   }
 
   setInteractive(on) {
@@ -1831,17 +1991,42 @@ export class ChartPane {
       this.streamLive = ev.state === "live";
       return;
     }
-    if (ev.type !== "bar" || !ev.bar || !this.feedSnapshot?.feed) return;
-    if (datasetKey(ev.feed) !== datasetKey(this.feedSnapshot.feed)) return;
+    if (ev.type !== "bar" || !ev.bar) return;
+    const isMt5Bootstrap = ev.feed?.id === "mt5-bridge" && (!this.bars.length || this.feedSnapshot?.feed?.id === "unavailable");
+    if (isMt5Bootstrap) {
+      if (ev.feed.requested === this.cfg.symbol && ev.feed.tf === this.cfg.tf) {
+        this.applyFeed({
+          symbol: this.cfg.symbol,
+          tf: this.cfg.tf,
+          provider: ev.feed.venue || "MT5 Local",
+          feed: ev.feed,
+          candles: [ev.bar],
+          notes: [`Local MetaTrader 5 bridge feed (${ev.feed.venue || "MT5 Local"}).`],
+          verifiedAt: new Date().toISOString(),
+        }, true);
+        if (ev.bid != null || ev.ask != null) this.updateBidAskLines(ev.bid, ev.ask);
+        this.poll(session);
+      }
+      return;
+    }
+    if (!this.feedSnapshot?.feed) return;
+    const sameDataset = datasetKey(ev.feed) === datasetKey(this.feedSnapshot.feed) ||
+      (ev.feed?.id === "mt5-bridge" && this.feedSnapshot.feed.id === "mt5-bridge" &&
+        ev.feed.requested === this.feedSnapshot.feed.requested && ev.feed.tf === this.feedSnapshot.feed.tf);
+    if (!sameDataset) return;
     if (ev.bid != null || ev.ask != null) this.updateBidAskLines(ev.bid, ev.ask);
     const bar = ev.bar;
     const last = this.bars.at(-1);
     if (!last || bar.time < last.time) return;
     const isNewBar = bar.time > last.time;
     const limit = this.app.settings.bars || 3000;
+    let rolledFront = false;
     if (isNewBar) {
       const next = [...this.bars, bar];
-      if (next.length > limit) next.shift();
+      if (next.length > limit) {
+        next.shift();
+        rolledFront = true;
+      }
       this.bars = next;
     } else {
       this.bars[this.bars.length - 1] = bar;
@@ -1855,11 +2040,12 @@ export class ChartPane {
     this.app.onPrice?.(this.cfg.symbol, bar.close);
 
     if (this.isActivelyDrawing()) {
-      this.deferLiveSync(false, isNewBar ? 1 : 0);
+      this.deferLiveSync(rolledFront, isNewBar ? 1 : 0);
       this.updateLegend();
       return;
     }
-    this.applyLiveUpdate(isNewBar ? 1 : 0);
+    if (rolledFront) this.render(false);
+    else this.applyLiveUpdate(isNewBar ? 1 : 0);
   }
 
   async poll(session) {
@@ -1934,20 +2120,26 @@ export class ChartPane {
       this.updateLegend();
       return;
     }
+    if (!this.bars.length && !prevCandles.length && !resetView) {
+      this.updateLegend();
+      return;
+    }
     const delta = this.bars.length - prevCandles.length;
-    const isTailUpdate = !resetView && !changedFeed && prevCandles.length > 0 && delta >= 0 && delta <= 5 &&
+    const isTailUpdate = !resetView && !changedFeed && prevCandles.length > 0 && delta >= 0 && delta <= 10 &&
       this.bars[0]?.time === prevCandles[0]?.time &&
       prevCandles.slice(0, -1).every((prev, i) => {
         const b = this.bars[i];
         return ["time", "open", "high", "low", "close", "volume"].every((k) => b?.[k] === prev[k]);
       });
+    // A background poll must NEVER reset the user's viewport once candles are already on screen.
+    const shouldResetViewport = Boolean(resetView || (!prevCandles.length && this.bars.length));
     if (this.isActivelyDrawing()) {
-      this.deferLiveSync(!isTailUpdate || resetView || changedFeed, Math.max(0, delta));
+      this.deferLiveSync(!isTailUpdate || shouldResetViewport, Math.max(0, delta));
       this.updateLegend();
       return;
     }
     if (isTailUpdate) this.applyLiveUpdate(delta);
-    else this.render(resetView || changedFeed);
+    else this.render(shouldResetViewport);
   }
 
 

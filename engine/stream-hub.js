@@ -56,6 +56,18 @@ export async function resolveStreamSpec(rawSymbol, tf, providerOverride) {
     delaySeconds: 0,
   });
 
+  // 0. Local MetaTrader 5 push bridge (always streamable via local /api/v1/bridge/tick|bars)
+  if (sym.exchange === "MT5") {
+    return {
+      streamable: true,
+      kind: "mt5",
+      channelKey: `mt5:${sym.ticker}:${tf}`,
+      upstreamSymbol: sym.ticker,
+      tf,
+      feed: makeFeed("mt5-bridge", "MT5 Local", sym.id),
+    };
+  }
+
   // 1. Binance USD-M perpetual futures
   if (sym.exchange === "BINANCE" && sym.ticker.endsWith(".P")) {
     if (route === "auto" || route === "binance-futures") {
@@ -210,6 +222,24 @@ class UpstreamChannel {
     }
   }
 
+  pushExternalBar(bar, extra = {}) {
+    if (!bar || !Number.isFinite(bar.time) || !Number.isFinite(bar.close)) return;
+    this._currentBar = bar;
+    const serverTime = Math.floor(Date.now() / 1000);
+    for (const sub of this.subscribers) {
+      sub.client.sendJson({
+        type: "bar",
+        key: sub.key,
+        feed: extra.feed || sub.feed,
+        bar,
+        ...(extra.bid != null ? { bid: extra.bid } : {}),
+        ...(extra.ask != null ? { ask: extra.ask } : {}),
+        closed: Boolean(extra.closed),
+        serverTime,
+      });
+    }
+  }
+
   _emitBar(bar, extra = {}) {
     if (!bar || !Number.isFinite(bar.time) || !Number.isFinite(bar.close)) return;
     this._currentBar = bar;
@@ -250,6 +280,10 @@ class UpstreamChannel {
 
   _connect() {
     if (this.closed) return;
+    if (this.spec.kind === "mt5") {
+      this._emitStatus("live");
+      return;
+    }
     if (!this.wsFactory) {
       this._emitStatus("polling-fallback", "WebSocket runtime unavailable");
       return;
@@ -506,7 +540,15 @@ export class StreamHub {
       const sessionType = sessionTypeForSymbol(spec.feed?.requested || spec.symbol || msg.symbol, feedType);
       const session = marketSession(sessionType, Date.now() / 1000, spec.feed?.id || "");
 
-      if (this.offline || !spec.streamable) {
+      if (spec.kind === "mt5" && this.db) {
+        const stored = this.db.listSymbolFeeds?.(spec.feed.requested, "mt5-bridge") || [];
+        const match = stored.find((r) => r.tf === spec.tf) || stored[0];
+        if (match?.venue) {
+          spec = { ...spec, feed: { ...spec.feed, venue: match.venue } };
+        }
+      }
+
+      if ((this.offline && spec.kind !== "mt5") || !spec.streamable) {
         client.sendJson({
           type: "subscribed",
           key,
@@ -545,6 +587,54 @@ export class StreamHub {
         session,
       });
       channel.add(sub);
+      if (spec.kind === "mt5") {
+        client.sendJson({ type: "status", key, state: "live" });
+      }
+    }
+  }
+
+  publishBridgeBar(cleanSymbol, tf, feed, bar, extra = {}) {
+    if (!cleanSymbol || !bar || !Number.isFinite(bar.time) || !Number.isFinite(bar.close)) return;
+    const exactKey = `mt5:${cleanSymbol}:${tf}`;
+    const exact = this.channels.get(exactKey);
+    if (exact && !exact.closed) {
+      exact.pushExternalBar(bar, { ...extra, feed });
+    }
+    let srcSec = 0;
+    try { srcSec = parseTf(tf).seconds; } catch { return; }
+    const prefix = `mt5:${cleanSymbol}:`;
+    for (const [ck, ch] of this.channels) {
+      if (ck === exactKey || !ck.startsWith(prefix) || ch.closed) continue;
+      const targetTf = ch.spec.tf;
+      let targetSec = 0;
+      try { targetSec = parseTf(targetTf).seconds; } catch { continue; }
+      if (targetSec <= srcSec) continue;
+      // Only fold into higher TF if that higher TF isn't directly stored as a separate native dataset
+      const stored = this.db?.listSymbolFeeds?.(`MT5:${cleanSymbol}`, "mt5-bridge") || [];
+      if (stored.some((r) => r.tf === targetTf)) continue;
+      const bucket = bucketStart(bar.time, targetTf);
+      const prev = ch._currentBar;
+      const folded = prev && prev.time === bucket
+        ? {
+            time: bucket,
+            open: prev.open,
+            high: Math.max(prev.high, bar.high),
+            low: Math.min(prev.low, bar.low),
+            close: bar.close,
+            volume: (prev.volume || 0) + (bar.volume || 0),
+          }
+        : {
+            time: bucket,
+            open: bar.open,
+            high: bar.high,
+            low: bar.low,
+            close: bar.close,
+            volume: bar.volume || 0,
+          };
+      ch.pushExternalBar(folded, {
+        ...extra,
+        feed: { ...feed, tf: targetTf },
+      });
     }
   }
 

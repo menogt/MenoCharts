@@ -114,18 +114,21 @@ def main():
                 for tf in ("1m", "5m", "15m", "1h", "4h", "1D"):
                     if tf not in tfs:
                         continue
-                    post_json(
-                        f"{base_url}/api/v1/bridge/tick",
-                        {
-                            "symbol": sym,
-                            "tf": tf,
-                            "bid": float(tick.bid),
-                            "ask": float(tick.ask),
-                            "time": int(tick.time),
-                            "broker": broker,
-                        },
-                        token=args.token,
-                    )
+                    try:
+                        post_json(
+                            f"{args.url}/api/v1/bridge/tick",
+                            {
+                                "symbol": sym,
+                                "tf": tf,
+                                "bid": float(tick.bid),
+                                "ask": float(tick.ask),
+                                "time": int(tick.time),
+                                "broker": broker,
+                            },
+                            token=args.token,
+                        )
+                    except Exception as exc:
+                        print(f"[warn] Tick push failed for {sym} ({tf}): {exc}", file=sys.stderr, flush=True)
             time.sleep(args.interval)
     except KeyboardInterrupt:
         print("\nStopped MT5 bridge.", flush=True)

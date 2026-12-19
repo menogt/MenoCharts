@@ -16,7 +16,7 @@
   "scripts": {
     "start": "node server.js --open",
     "serve": "node server.js",
-    "test": "node --test test/indicators.test.js test/reference.test.js test/providers.test.js test/feeds.test.js test/feed-session.test.js test/series.test.js test/backtest.test.js test/server.test.js test/imports.test.js test/quant.test.js test/market-info.test.js test/drawings.test.js test/elliott.test.js test/workspaces.test.js test/resize.test.js test/watchlist.test.js test/look.test.js test/mt5-and-brand.test.js",
+    "test": "node --test test/indicators.test.js test/reference.test.js test/providers.test.js test/feeds.test.js test/feed-session.test.js test/series.test.js test/backtest.test.js test/server.test.js test/imports.test.js test/quant.test.js test/market-info.test.js test/drawings.test.js test/elliott.test.js test/workspaces.test.js test/resize.test.js test/watchlist.test.js test/look.test.js test/mt5-and-brand.test.js test/chart-stability-and-drawings.test.js",
     "test:live": "node --test test/live.test.js",
     "build:releases": "node scripts/build-releases.mjs",
     "doctor": "node scripts/doctor.js",
