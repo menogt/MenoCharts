@@ -13,6 +13,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -22,6 +23,71 @@ const VERSION = pkg.version;
 const DIST = path.join(ROOT, "dist");
 const CSC = path.join(process.env.WINDIR || "C:\\Windows", "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
 const ICON_PATH = path.join(ROOT, "windows", "meno.ico");
+
+const WEBVIEW2_VERSION = "1.0.4402.50";
+const WEBVIEW2_SHA256 = "CE932A5FC2E49A050839434EEC3D31F8FF0B7CB8E2FFCC79CB541B256F4B1F2B";
+const WEBVIEW2_URL = `https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/${WEBVIEW2_VERSION}/microsoft.web.webview2.${WEBVIEW2_VERSION}.nupkg`;
+const WEBVIEW2_CACHE = path.join(ROOT, ".cache", "webview2", WEBVIEW2_VERSION);
+
+function ensureWebView2() {
+  const required = [
+    "Microsoft.Web.WebView2.Core.dll",
+    "Microsoft.Web.WebView2.WinForms.dll",
+    "WebView2Loader.dll",
+    "WEBVIEW2-LICENSE.txt",
+  ];
+  if (required.every((f) => fs.existsSync(path.join(WEBVIEW2_CACHE, f)))) {
+    return WEBVIEW2_CACHE;
+  }
+  fs.mkdirSync(WEBVIEW2_CACHE, { recursive: true });
+  const nupkgPath = path.join(WEBVIEW2_CACHE, `webview2-${WEBVIEW2_VERSION}.nupkg`);
+  console.log(`Downloading Microsoft.Web.WebView2 ${WEBVIEW2_VERSION} from NuGet...`);
+  execFileSync(
+    "powershell",
+    [
+      "-NoProfile",
+      "-Command",
+      `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '${WEBVIEW2_URL}' -OutFile '${nupkgPath.replace(/'/g, "''")}' -TimeoutSec 120`,
+    ],
+    { stdio: "inherit" },
+  );
+  const actualHash = crypto.createHash("sha256").update(fs.readFileSync(nupkgPath)).digest("hex").toUpperCase();
+  if (actualHash !== WEBVIEW2_SHA256) {
+    fs.rmSync(nupkgPath, { force: true });
+    throw new Error(`WebView2 NuGet SHA-256 mismatch: expected ${WEBVIEW2_SHA256}, got ${actualHash}`);
+  }
+  const extractCmd = [
+    "Add-Type -AssemblyName System.IO.Compression.FileSystem;",
+    `$arc = [System.IO.Compression.ZipFile]::OpenRead('${nupkgPath.replace(/'/g, "''")}');`,
+    `$dst = '${WEBVIEW2_CACHE.replace(/'/g, "''")}';`,
+    "$map = @{",
+    "  'lib/net462/Microsoft.Web.WebView2.Core.dll' = 'Microsoft.Web.WebView2.Core.dll';",
+    "  'lib/net462/Microsoft.Web.WebView2.WinForms.dll' = 'Microsoft.Web.WebView2.WinForms.dll';",
+    "  'runtimes/win-x64/native/WebView2Loader.dll' = 'WebView2Loader.dll';",
+    "  'LICENSE.txt' = 'WEBVIEW2-LICENSE.txt'",
+    "};",
+    "foreach ($k in $map.Keys) {",
+    "  $entry = $arc.GetEntry($k);",
+    "  if (-not $entry) { throw ('Missing entry in WebView2 package: ' + $k) }",
+    "  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $dst $map[$k]), $true);",
+    "}",
+    "$arc.Dispose();",
+  ].join(" ");
+  execFileSync("powershell", ["-NoProfile", "-Command", extractCmd], { stdio: "inherit" });
+  fs.rmSync(nupkgPath, { force: true });
+  return WEBVIEW2_CACHE;
+}
+
+const APP_EXE_CONFIG = `<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <startup>
+    <supportedRuntime version="v4.0" sku=".NETFramework,Version=v4.6.2" />
+  </startup>
+  <System.Windows.Forms.ApplicationConfigurationSection>
+    <add key="DpiAwareness" value="PerMonitorV2" />
+  </System.Windows.Forms.ApplicationConfigurationSection>
+</configuration>
+`;
 
 function copyRecursive(src, dest) {
   fs.cpSync(src, dest, { recursive: true, force: true });
@@ -533,11 +599,27 @@ function buildDesktopEdition({
     "utf8",
   );
 
+  const wv2Dir = ensureWebView2();
+  for (const dll of [
+    "Microsoft.Web.WebView2.Core.dll",
+    "Microsoft.Web.WebView2.WinForms.dll",
+    "WebView2Loader.dll",
+    "WEBVIEW2-LICENSE.txt",
+  ]) {
+    fs.copyFileSync(path.join(wv2Dir, dll), path.join(desktopDir, dll));
+  }
+
   const launcherExe = path.join(desktopDir, exeName);
   const launcherCs = generateLauncherCs({ appTitle, dataFolder, mutexName, version: VERSION, defaultPort });
   compileCsharp(launcherCs, launcherExe, {
-    refs: ["System.Drawing.dll", "System.Windows.Forms.dll"],
+    refs: [
+      "System.Drawing.dll",
+      "System.Windows.Forms.dll",
+      path.join(wv2Dir, "Microsoft.Web.WebView2.Core.dll"),
+      path.join(wv2Dir, "Microsoft.Web.WebView2.WinForms.dll"),
+    ],
   });
+  fs.writeFileSync(path.join(desktopDir, `${exeName}.config`), APP_EXE_CONFIG, "utf8");
 
   const portableZip = path.join(DIST, `MenoCharts-${slug}-Portable-${VERSION}-x64.zip`);
   zipDir(desktopDir, portableZip);

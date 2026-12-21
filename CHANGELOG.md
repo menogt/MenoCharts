@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-21
+
+### Added
+- **Native Standalone Windows Desktop Application (Embedded WebView2):** Upgraded `windows/MenoCharts.cs` from an external Edge `--app` launcher to a true standalone native Windows desktop application powered by embedded Microsoft Edge WebView2 (`1.0.4402.50`, SHA-256 verified at build time), featuring a Windows 11 dark title bar, Per-Monitor V2 HiDPI rendering, native Meno Charts window & taskbar icon, saved window size/position/maximized state, single-instance focus activation, automatic external-link handoff to the default browser, and clean shutdown on window close.
+- **SignPath Foundation Code-Signing Pipeline:** Added `.github/workflows/release.yml` (GitHub-hosted `windows-latest` build + automated `--check` smoke tests + `signpath/github-action-submit-signing-request@v3` + GitHub Releases publishing) and `docs/CODE-SIGNING-SIGNPATH.md`.
+
 ## [1.5.2] - 2026-12-21
 
 ### Added
@@ -42,7 +48,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 - Stabilized offline spot-gold provider tests by stubbing `globalThis.WebSocket` when running in isolated CI environments.
 
-[Unreleased]: https://github.com/menogt/MenoCharts/compare/v1.5.2...HEAD
+[Unreleased]: https://github.com/menogt/MenoCharts/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/menogt/MenoCharts/compare/v1.5.2...v1.6.0
 [1.5.2]: https://github.com/menogt/MenoCharts/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/menogt/MenoCharts/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/menogt/MenoCharts/releases/tag/v1.5.0

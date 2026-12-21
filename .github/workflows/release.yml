@@ -1,0 +1,151 @@
+name: Release Windows Builds (SignPath Ready)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build & Verify Windows Releases
+    runs-on: windows-latest
+    outputs:
+      standard-setup-artifact-id: ${{ steps.upload-standard-setup.outputs.artifact-id }}
+      mt5-setup-artifact-id: ${{ steps.upload-mt5-setup.outputs.artifact-id }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Read version
+        id: meta
+        shell: powershell
+        run: |
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Run full test suite
+        run: npm test
+
+      - name: Build native WebView2 desktop installers & bundles
+        run: npm run build:releases
+
+      - name: Smoke-test Standard & MT5 native executables
+        shell: powershell
+        run: |
+          $v = "${{ steps.meta.outputs.version }}"
+          foreach ($pair in @(
+            @("Standard", "Meno Charts.exe"),
+            @("MT5", "Meno Charts MT5.exe")
+          )) {
+            $slug = $pair[0]
+            $exe = "dist\MenoCharts-$slug-Desktop-$v-x64\$($pair[1])"
+            $chk = Join-Path $env:TEMP ("meno-ci-" + $slug)
+            $env:MENO_CHARTS_CHECK_HOME = $chk
+            $p = Start-Process -FilePath $exe -ArgumentList '--check' -Wait -PassThru
+            if ($p.ExitCode -ne 0) {
+              if (Test-Path "$chk\check.txt") { Get-Content "$chk\check.txt" }
+              throw "$exe --check failed with exit code $($p.ExitCode)"
+            }
+            Get-Content "$chk\check.txt"
+          }
+
+      - name: Upload Standard Setup (for SignPath)
+        id: upload-standard-setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: MenoCharts-Standard-Setup-${{ steps.meta.outputs.version }}-x64
+          path: dist/MenoCharts-Standard-Setup-${{ steps.meta.outputs.version }}-x64.exe
+          if-no-files-found: error
+
+      - name: Upload MT5 Setup (for SignPath)
+        id: upload-mt5-setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: MenoCharts-MT5-Setup-${{ steps.meta.outputs.version }}-x64
+          path: dist/MenoCharts-MT5-Setup-${{ steps.meta.outputs.version }}-x64.exe
+          if-no-files-found: error
+
+      - name: Upload Portable & Web ZIP bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: MenoCharts-Bundles-${{ steps.meta.outputs.version }}
+          path: |
+            dist/MenoCharts-Standard-Portable-${{ steps.meta.outputs.version }}-x64.zip
+            dist/MenoCharts-MT5-Portable-${{ steps.meta.outputs.version }}-x64.zip
+            dist/MenoCharts-Standard-Web-${{ steps.meta.outputs.version }}.zip
+          if-no-files-found: error
+
+  sign-and-publish:
+    name: Sign (SignPath) & Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    env:
+      HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    steps:
+      - name: Download ZIP bundles
+        uses: actions/download-artifact@v4
+        with:
+          name: MenoCharts-Bundles-${{ needs.build.outputs.version }}
+          path: ./release-files
+
+      - name: Sign Standard Setup via SignPath Foundation
+        if: env.HAS_SIGNPATH == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'menocharts' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ needs.build.outputs.standard-setup-artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ./release-files
+
+      - name: Sign MT5 Setup via SignPath Foundation
+        if: env.HAS_SIGNPATH == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'menocharts' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ needs.build.outputs.mt5-setup-artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ./release-files
+
+      - name: Download unsigned installers (fallback before SignPath is configured)
+        if: env.HAS_SIGNPATH != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: MenoCharts-*-Setup-*
+          path: ./release-files
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd release-files
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          NOTES="Meno Charts ${TAG} — Native Windows WebView2 Desktop App (Standard Edition & MT5 Bridge Edition) + Web Edition."
+          if [ "${HAS_SIGNPATH}" = "true" ]; then
+            NOTES="${NOTES}\n\nWindows installers are code-signed via **SignPath Foundation**."
+          else
+            NOTES="${NOTES}\n\n> Note: SignPath Foundation code-signing secrets are not configured yet; installers are unsigned until SignPath approval is connected."
+          fi
+          gh release create "${TAG}" ./release-files/* --title "Meno Charts ${TAG}" --notes "$(printf '%b' "${NOTES}")" --latest
