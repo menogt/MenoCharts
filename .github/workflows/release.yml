@@ -142,10 +142,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          NOTES="Meno Charts ${TAG} — Native Windows WebView2 Desktop App (Standard Edition & MT5 Bridge Edition) + Web Edition."
-          if [ "${HAS_SIGNPATH}" = "true" ]; then
-            NOTES="${NOTES}\n\nWindows installers are code-signed via **SignPath Foundation**."
-          else
-            NOTES="${NOTES}\n\n> Note: SignPath Foundation code-signing secrets are not configured yet; installers are unsigned until SignPath approval is connected."
+          NOTES="Meno Charts ${TAG} — Native Windows WebView2 Desktop App (Standard Edition & MT5 Bridge Edition) + Web Edition.\n\n### Code Signing\nFree code signing is provided by [SignPath.io](https://signpath.io/), using a certificate by the [SignPath Foundation](https://signpath.org/) (see \`docs/CODE-SIGNING-SIGNPATH.md\` and \`PRIVACY.md\`)."
+          if [ "${HAS_SIGNPATH}" != "true" ]; then
+            NOTES="${NOTES}\n\n> Note: SignPath Foundation code-signing approval/secrets are pending setup; installers in this release are built transparently on GitHub-hosted \`windows-latest\` runners with SHA-256 checksums below."
           fi
-          gh release create "${TAG}" ./release-files/* --title "Meno Charts ${TAG}" --notes "$(printf '%b' "${NOTES}")" --latest
+          gh release create "${TAG}" ./release-files/* --repo "${GITHUB_REPOSITORY}" --title "Meno Charts ${TAG}" --notes "$(printf '%b' "${NOTES}")" --latest
