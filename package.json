@@ -1,6 +1,6 @@
 {
   "name": "meno-charts",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Open-source market analysis terminal with local MetaTrader 5 bridge, 90+ indicators, 75+ drawing tools, strategy tester, bar replay, and paper trading.",
   "type": "module",
   "license": "MIT",

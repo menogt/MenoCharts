@@ -368,25 +368,35 @@ internal static class SetupProgram
     {
         try
         {
-            string profileDefault = Path.Combine(
+            string localData = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                DataFolder,
-                "window-profile",
-                "Default"
+                DataFolder
             );
-            if (!Directory.Exists(profileDefault)) return;
-            foreach (string f in new[] { "Favicons", "Favicons-journal" })
+            string[] profileDefaults = new[] {
+                Path.Combine(localData, "window-profile", "Default"),
+                Path.Combine(localData, "webview2-data", "EBWebView", "Default"),
+            };
+            foreach (string profileDefault in profileDefaults)
             {
-                string fp = Path.Combine(profileDefault, f);
-                try { if (File.Exists(fp)) File.Delete(fp); } catch { }
-            }
-            foreach (string d in new[] { "Cache", "Code Cache" })
-            {
-                string dp = Path.Combine(profileDefault, d);
-                try { if (Directory.Exists(dp)) Directory.Delete(dp, true); } catch { }
+                if (!Directory.Exists(profileDefault)) continue;
+                foreach (string f in new[] { "Favicons", "Favicons-journal" })
+                {
+                    string fp = Path.Combine(profileDefault, f);
+                    try { if (File.Exists(fp)) File.Delete(fp); } catch { }
+                }
+                foreach (string d in new[] { "Cache", "Code Cache" })
+                {
+                    string dp = Path.Combine(profileDefault, d);
+                    try { if (Directory.Exists(dp)) Directory.Delete(dp, true); } catch { }
+                }
             }
         }
         catch { }
+    }
+
+    private static string EscapeCmdPath(string p)
+    {
+        return (p ?? "").Replace("%", "%%");
     }
 
     private static void RegisterUninstallEntry(string targetDir, string exePath, string startMenu, string desktop)
@@ -395,11 +405,11 @@ internal static class SetupProgram
         {
             string uninstPath = Path.Combine(targetDir, "uninstall.cmd");
             string script = "@echo off\\r\\n" +
-                "taskkill /F /IM \\"" + Path.GetFileName(exePath) + "\\" >nul 2>&1\\r\\n" +
-                "del /F /Q \\"" + startMenu + "\\" >nul 2>&1\\r\\n" +
-                "del /F /Q \\"" + desktop + "\\" >nul 2>&1\\r\\n" +
+                "taskkill /F /IM \\"" + EscapeCmdPath(Path.GetFileName(exePath)) + "\\" >nul 2>&1\\r\\n" +
+                "del /F /Q \\"" + EscapeCmdPath(startMenu) + "\\" >nul 2>&1\\r\\n" +
+                "del /F /Q \\"" + EscapeCmdPath(desktop) + "\\" >nul 2>&1\\r\\n" +
                 "reg delete \\"HKCU\\\\Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\" + UninstallKey + "\\" /f >nul 2>&1\\r\\n" +
-                "start /b \\"\\" cmd /c \\"timeout /t 1 /nobreak >nul & rmdir /s /q \\\\\\"" + targetDir + "\\\\\\"\\"\\r\\n";
+                "start /b \\"\\" cmd /c \\"timeout /t 1 /nobreak >nul & rmdir /s /q \\\\\\"" + EscapeCmdPath(targetDir) + "\\\\\\"\\"\\r\\n";
             File.WriteAllText(uninstPath, script);
 
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + UninstallKey))

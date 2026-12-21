@@ -143,6 +143,7 @@ internal sealed class MainWindow : Form
     private readonly System.Windows.Forms.Timer focusTimer;
     private readonly Icon appIcon;
     private WebView2 webView;
+    private bool flushDone;
     private bool closing;
     private bool disposed;
 
@@ -257,7 +258,7 @@ internal sealed class MainWindow : Form
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.IsZoomControlEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = true;
-            core.Settings.AreDevToolsEnabled = true;
+            core.Settings.AreDevToolsEnabled = Environment.GetEnvironmentVariable("MENO_DEVTOOLS") == "1";
 
             core.NewWindowRequested += OnNewWindowRequested;
             core.NavigationStarting += OnNavigationStarting;
@@ -386,8 +387,27 @@ internal sealed class MainWindow : Form
         catch { }
     }
 
-    private void OnWindowClosing(object sender, FormClosingEventArgs e)
+    private async void OnWindowClosing(object sender, FormClosingEventArgs e)
     {
+        if (!flushDone && !disposed && webView != null && webView.CoreWebView2 != null)
+        {
+            e.Cancel = true;
+            flushDone = true;
+            closing = true;
+            SaveWindowBounds();
+            try { if (focusTimer != null) focusTimer.Stop(); } catch { }
+            try
+            {
+                var flushTask = webView.CoreWebView2.ExecuteScriptAsync(
+                    "(function(){ try { if (typeof window.__menoFlushState === 'function') { window.__menoFlushState(); return 'flushed'; } } catch(e){} return 'none'; })()"
+                );
+                await Task.WhenAny(flushTask, Task.Delay(500));
+                await Task.Delay(120);
+            }
+            catch { }
+            if (!IsDisposed) Close();
+            return;
+        }
         closing = true;
         SaveWindowBounds();
         try { if (focusTimer != null) focusTimer.Stop(); } catch { }

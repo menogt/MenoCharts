@@ -19,10 +19,10 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
 
@@ -61,7 +61,7 @@ jobs:
 
       - name: Upload Standard Setup (for SignPath)
         id: upload-standard-setup
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: MenoCharts-Standard-Setup-${{ steps.meta.outputs.version }}-x64
           path: dist/MenoCharts-Standard-Setup-${{ steps.meta.outputs.version }}-x64.exe
@@ -69,14 +69,14 @@ jobs:
 
       - name: Upload MT5 Setup (for SignPath)
         id: upload-mt5-setup
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: MenoCharts-MT5-Setup-${{ steps.meta.outputs.version }}-x64
           path: dist/MenoCharts-MT5-Setup-${{ steps.meta.outputs.version }}-x64.exe
           if-no-files-found: error
 
       - name: Upload Portable & Web ZIP bundles
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: MenoCharts-Bundles-${{ steps.meta.outputs.version }}
           path: |
@@ -94,14 +94,14 @@ jobs:
       HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
     steps:
       - name: Download ZIP bundles
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: MenoCharts-Bundles-${{ needs.build.outputs.version }}
           path: ./release-files
 
       - name: Sign Standard Setup via SignPath Foundation
         if: env.HAS_SIGNPATH == 'true'
-        uses: signpath/github-action-submit-signing-request@v3
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -113,7 +113,7 @@ jobs:
 
       - name: Sign MT5 Setup via SignPath Foundation
         if: env.HAS_SIGNPATH == 'true'
-        uses: signpath/github-action-submit-signing-request@v3
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -125,7 +125,7 @@ jobs:
 
       - name: Download unsigned installers (fallback before SignPath is configured)
         if: env.HAS_SIGNPATH != 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: MenoCharts-*-Setup-*
           path: ./release-files

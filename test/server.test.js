@@ -280,3 +280,72 @@ test('multi-condition alerts: all must hold, or any, and five at most', async ()
   assert.equal(six.status, 400);
   for (const a of [all, any, line]) await fetch(`${base}/api/alerts/${a.id}`, { method: 'DELETE', headers: H });
 });
+
+test('static assets return ETag and 304 Not Modified for fast reopen caching', async () => {
+  const first = await fetch(`${base}/js/app.js`);
+  assert.equal(first.status, 200);
+  const etag = first.headers.get('etag');
+  assert.ok(etag && etag.startsWith('W/"'), 'weak ETag present');
+  const second = await fetch(`${base}/js/app.js`, { headers: { 'If-None-Match': etag } });
+  assert.equal(second.status, 304);
+  assert.equal(await second.text(), '');
+});
+
+test('WebSocket server enforces RFC 6455 masking and cumulative 64KB fragmented frame cap', async () => {
+  const net = await import('node:net');
+  const { randomBytes } = await import('node:crypto');
+  const port = Number(new URL(base).port);
+
+  const openRawWs = () => new Promise((resolve, reject) => {
+    const sock = net.createConnection({ host: '127.0.0.1', port }, () => {
+      const key = randomBytes(16).toString('base64');
+      sock.write(
+        `GET /api/v1/ws HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      );
+    });
+    let head = '';
+    const onData = (chunk) => {
+      head += chunk.toString('latin1');
+      if (head.includes('\r\n\r\n')) {
+        sock.off('data', onData);
+        if (!head.startsWith('HTTP/1.1 101')) return reject(new Error(head));
+        resolve(sock);
+      }
+    };
+    sock.on('data', onData);
+    sock.once('error', reject);
+  });
+
+  const makeMaskedFrame = (fin, opcode, payload) => {
+    const mask = randomBytes(4);
+    const len = payload.length;
+    const hdr = len < 126
+      ? Buffer.from([(fin ? 0x80 : 0) | opcode, 0x80 | len])
+      : Buffer.from([(fin ? 0x80 : 0) | opcode, 0x80 | 126, (len >> 8) & 0xff, len & 0xff]);
+    const masked = Buffer.allocUnsafe(len);
+    for (let i = 0; i < len; i++) masked[i] = payload[i] ^ mask[i & 3];
+    return Buffer.concat([hdr, mask, masked]);
+  };
+
+  const waitCloseCode = (sock) => new Promise((resolve) => {
+    let code = null;
+    sock.on('data', (buf) => {
+      if (buf.length >= 4 && (buf[0] & 0x0f) === 0x8) code = buf.readUInt16BE(2);
+    });
+    sock.once('close', () => resolve(code));
+  });
+
+  // 1) Unmasked client frame must be rejected with 1002
+  const s1 = await openRawWs();
+  const c1 = waitCloseCode(s1);
+  s1.write(Buffer.from([0x81, 0x02, 0x7b, 0x7d])); // unmasked "{}"
+  assert.equal(await c1, 1002);
+
+  // 2) Fragmented frames exceeding 64KB total must be rejected with 1009
+  const s2 = await openRawWs();
+  const c2 = waitCloseCode(s2);
+  const chunk40k = Buffer.alloc(40 * 1024, 0x61);
+  s2.write(makeMaskedFrame(false, 0x1, chunk40k));
+  s2.write(makeMaskedFrame(false, 0x0, chunk40k));
+  assert.equal(await c2, 1009);
+});

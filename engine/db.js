@@ -484,6 +484,9 @@ export class MarketDb {
   close() {
     if (this.closed) return;
     this.closed = true;
+    if (this.dbPath !== ":memory:") {
+      try { this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);"); } catch { /* ignore */ }
+    }
     try { this.db.close(); } catch { /* ignore */ }
   }
 }

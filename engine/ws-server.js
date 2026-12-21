@@ -47,6 +47,7 @@ class WsClient {
     this._buf = Buffer.alloc(0);
     this._fragOpcode = null;
     this._fragChunks = [];
+    this._fragBytes = 0;
     this._onMessage = onMessage;
     this._onClose = onClose;
 
@@ -99,6 +100,7 @@ class WsClient {
     this.closed = true;
     this._buf = Buffer.alloc(0);
     this._fragChunks = [];
+    this._fragBytes = 0;
     this._onClose?.(this);
   }
 
@@ -129,17 +131,14 @@ class WsClient {
       }
 
       if (len > MAX_PAYLOAD) return this.close(1009);
-      const maskLen = masked ? 4 : 0;
+      if (!masked) return this.close(1002);
+      const maskLen = 4;
       if (this._buf.length < offset + maskLen + len) return;
 
       const payload = Buffer.allocUnsafe(len);
-      if (masked) {
-        const mask = this._buf.subarray(offset, offset + 4);
-        const dataStart = offset + 4;
-        for (let i = 0; i < len; i++) payload[i] = this._buf[dataStart + i] ^ mask[i & 3];
-      } else {
-        this._buf.copy(payload, 0, offset, offset + len);
-      }
+      const mask = this._buf.subarray(offset, offset + 4);
+      const dataStart = offset + 4;
+      for (let i = 0; i < len; i++) payload[i] = this._buf[dataStart + i] ^ mask[i & 3];
       this._buf = this._buf.subarray(offset + maskLen + len);
       this.alive = true;
 
@@ -156,12 +155,15 @@ class WsClient {
       }
       if (opcode === 0x0) {
         if (this._fragOpcode == null) return this.close(1002);
+        this._fragBytes += payload.length;
+        if (this._fragBytes > MAX_PAYLOAD) return this.close(1009);
         this._fragChunks.push(payload);
         if (fin) {
           const full = Buffer.concat(this._fragChunks);
           const op = this._fragOpcode;
           this._fragOpcode = null;
           this._fragChunks = [];
+          this._fragBytes = 0;
           if (op === 0x1) this._dispatchText(full.toString("utf8"));
         }
         continue;
@@ -170,6 +172,7 @@ class WsClient {
         if (!fin) {
           this._fragOpcode = 0x1;
           this._fragChunks = [payload];
+          this._fragBytes = payload.length;
         } else {
           this._dispatchText(payload.toString("utf8"));
         }
@@ -209,6 +212,8 @@ export class MenoWsServer {
     this.onClose = onClose;
     this.maxClients = maxClients;
     this.maxPerIp = maxPerIp;
+    this.maxUpgradesPerMin = 30;
+    this._upgradeHits = new Map();
     this.clients = new Set();
     this._pingTimer = setInterval(() => {
       for (const c of this.clients) c.ping();
@@ -237,6 +242,18 @@ export class MenoWsServer {
         return;
       }
       const ip = clientIp(req);
+      if (isWebMode() || process.env.MENO_RATE_LIMIT === "1") {
+        const now = Date.now();
+        const recent = (this._upgradeHits.get(ip) || []).filter((t) => t > now - 60_000);
+        if (recent.length >= this.maxUpgradesPerMin) {
+          this._upgradeHits.set(ip, recent);
+          socket.write("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\n\r\n");
+          socket.destroy();
+          return;
+        }
+        recent.push(now);
+        this._upgradeHits.set(ip, recent);
+      }
       let ipCount = 0;
       for (const c of this.clients) if (c.ip === ip) ipCount++;
       const maxPerIp = isLimitedTest() ? Math.min(this.maxPerIp, DEMO_LIMITS.maxWsPerIp) : this.maxPerIp;

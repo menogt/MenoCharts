@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-21
+
+### Security
+- **WebSocket Frame Hardening:** Enforced cumulative 64 KB cap across fragmented WebSocket continuation frames (`_fragBytes` → close `1009`), required RFC 6455 client frame masking (`close 1002`), and added per-IP WebSocket upgrade rate limiting (`429`) in Web Mode.
+- **Loopback Enforcement on Local Execution Endpoints:** Restricted `/api/custom` writes/deletes, `/api/import/signal`, `/api/v1/bridge/start`, and `/api/v1/bridge/stop` strictly to loopback sockets (and required `MENO_BRIDGE_TOKEN` for non-loopback MT5 bar/tick ingestion).
+- **Alert Webhook Secret Masking:** Masked `alert.webhook` inside custom webhook JSON payloads (`maskAlertSecrets`) so webhook URL tokens are never echoed back.
+- **Desktop & CI Supply-Chain Hardening:** Gated WebView2 DevTools behind `MENO_DEVTOOLS=1`, escaped `%` in `uninstall.cmd` paths, and pinned all GitHub Actions in `.github/workflows/release.yml` (including `signpath/github-action-submit-signing-request`) to full 40-character commit SHAs.
+
+### Performance & Reliability
+- **Faster Reopen Caching (`ETag` / `304 Not Modified`) & Clean Close State Flush:** Added weak `ETag` + `If-None-Match` (`304`) validation to static assets, flushed pending frontend workspace/drawing state via `window.__menoFlushState()` before WebView2 window close, checkpointed SQLite WAL files (`PRAGMA wal_checkpoint(TRUNCATE)`) on shutdown, and updated installer cache cleanup to refresh `webview2-data` HTTP caches on upgrades while preserving user data.
+
 ## [1.6.0] - 2026-12-21
 
 ### Added
@@ -48,7 +59,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 - Stabilized offline spot-gold provider tests by stubbing `globalThis.WebSocket` when running in isolated CI environments.
 
-[Unreleased]: https://github.com/menogt/MenoCharts/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/menogt/MenoCharts/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/menogt/MenoCharts/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/menogt/MenoCharts/compare/v1.5.2...v1.6.0
 [1.5.2]: https://github.com/menogt/MenoCharts/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/menogt/MenoCharts/compare/v1.5.0...v1.5.1
