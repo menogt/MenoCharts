@@ -1,7 +1,10 @@
 import { drawingGeometry } from "./drawing-geometry.js";
 import { parseTf } from "../lib/series.js";
-import { TOOL_BY_ID } from "./drawing-tools.js";
-export { TOOLS, TOOL_BY_ID, FIB_LEVELS, FIB_EXT_LEVELS, parseFibLevels } from "./drawing-tools.js";
+import { TOOL_BY_ID, defaultToolColor } from "./drawing-tools.js";
+export {
+  TOOLS, TOOL_BY_ID, FIB_LEVELS, FIB_EXT_LEVELS, FIB_TOOL_IDS,
+  FIB_LEVEL_COLORS, FIB_COLOR_PRESETS, fibLevelColor, defaultToolColor, parseFibLevels,
+} from "./drawing-tools.js";
 
 export function isDrawingVisible(drawing, currentTf) {
   if (drawing?.hidden) return false;
@@ -50,7 +53,7 @@ export function applyMagnetSnap({ mode = "off", force = false, bar, price, price
 }
 
 const font = (size, bold = false) => `${bold ? "bold " : ""}${size}px Segoe UI, sans-serif`;
-const fallbackColor = (d) => d.type === "fib" ? "#787b86" : "#2962ff";
+const fallbackColor = (d) => defaultToolColor(d.type);
 const LABEL_NATIVE_TOOLS = new Set(["text", "note", "callout", "price-label", "table", "link", "anchored-text", "brush", "highlighter"]);
 
 function segmentDistance(x, y, a, b) {
@@ -223,11 +226,13 @@ export class DrawingLayer {
       for (const p of rest) ctx.lineTo(p.x, p.y);
       if (command.closed) ctx.closePath();
       const hasCustomFill = Number.isFinite(Number(d.fillOpacity));
-      const fillRatio = hasCustomFill
-        ? Math.max(0, Math.min(0.85, Number(d.fillOpacity)))
-        : (command.fill || 0);
+      const fillRatio = command.bandFill
+        ? (command.fill || 0)
+        : hasCustomFill
+          ? Math.max(0, Math.min(0.85, Number(d.fillOpacity)))
+          : (command.fill || 0);
       if (fillRatio > 0 && (command.fill || (command.closed && (hasCustomFill || d.fillColor)))) {
-        ctx.fillStyle = d.fillColor || ink;
+        ctx.fillStyle = command.preserveColor ? ink : (d.fillColor || ink);
         ctx.globalAlpha = fillRatio * baseOpacity;
         ctx.fill();
         ctx.fillStyle = ink;

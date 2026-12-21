@@ -148,6 +148,124 @@ export const TOOL_BY_ID = Object.fromEntries(TOOLS.map((tool) => [tool.id, tool]
 export const FIB_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.618];
 export const FIB_EXT_LEVELS = [0, 0.382, 0.618, 1, 1.272, 1.618, 2, 2.618, 4.236];
 
+export const FIB_TOOL_IDS = new Set([
+  "fib", "fib-extension", "fib-channel", "fib-fan",
+  "fib-time", "fib-trend-time", "fib-circles", "fib-arcs", "fib-wedge",
+]);
+
+// Classic multi-color Fibonacci level palette (distinct per ratio, crisp on dark & light charts)
+export const FIB_LEVEL_COLORS = Object.freeze({
+  "-0.618": "#ff9800",
+  "-0.272": "#ab47bc",
+  "0": "#787b86",
+  "0.236": "#f44336",
+  "0.382": "#81c784",
+  "0.5": "#4caf50",
+  "0.618": "#009688",
+  "0.65": "#26a69a",
+  "0.705": "#26c6da",
+  "0.786": "#64b5f6",
+  "0.886": "#7e57c2",
+  "1": "#787b86",
+  "1.272": "#ff9800",
+  "1.414": "#f44336",
+  "1.618": "#2962ff",
+  "2": "#00bcd4",
+  "2.618": "#f44336",
+  "3.618": "#9c27b0",
+  "4.236": "#e91e63",
+});
+
+export const FIB_FALLBACK_PALETTE = Object.freeze([
+  "#f44336", "#ff9800", "#81c784", "#4caf50", "#009688",
+  "#26c6da", "#64b5f6", "#2962ff", "#9c27b0", "#e91e63",
+]);
+
+export function fibLevelColor(ratio, customColors = null, index = 0) {
+  const key = String(ratio);
+  const custom = customColors && typeof customColors === "object" ? customColors[key] : null;
+  if (typeof custom === "string" && /^#[a-f0-9]{6}$/i.test(custom.trim())) return custom.trim().toLowerCase();
+  if (FIB_LEVEL_COLORS[key]) return FIB_LEVEL_COLORS[key];
+  return FIB_FALLBACK_PALETTE[Math.abs(index) % FIB_FALLBACK_PALETTE.length];
+}
+
+export const FIB_COLOR_PRESETS = Object.freeze({
+  classic: {
+    label: "Classic Rainbow",
+    fibColorMode: "multi",
+    fibBackground: true,
+    levels: [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.618],
+    levelColors: {},
+  },
+  golden: {
+    label: "Golden Zone",
+    fibColorMode: "multi",
+    fibBackground: true,
+    levels: [0, 0.382, 0.5, 0.618, 0.65, 0.786, 1],
+    levelColors: {
+      "0": "#787b86",
+      "0.382": "#64748b",
+      "0.5": "#f5b301",
+      "0.618": "#f59e0b",
+      "0.65": "#f5b301",
+      "0.786": "#38bdf8",
+      "1": "#787b86",
+    },
+  },
+  ote: {
+    label: "ICT / OTE",
+    fibColorMode: "multi",
+    fibBackground: true,
+    levels: [0, 0.5, 0.62, 0.705, 0.79, 1],
+    levelColors: {
+      "0": "#787b86",
+      "0.5": "#94a3b8",
+      "0.62": "#089981",
+      "0.705": "#f5b301",
+      "0.79": "#089981",
+      "1": "#787b86",
+    },
+  },
+  single: {
+    label: "Single Color",
+    fibColorMode: "single",
+    fibBackground: true,
+  },
+});
+
+export const TOOL_DEFAULT_COLORS = Object.freeze({
+  fib: "#787b86",
+  "fib-extension": "#787b86",
+  "fib-channel": "#787b86",
+  "fib-time": "#787b86",
+  "fib-trend-time": "#787b86",
+  "fib-fan": "#787b86",
+  "fib-circles": "#787b86",
+  "fib-arcs": "#787b86",
+  "fib-wedge": "#787b86",
+  "fib-spiral": "#2962ff",
+  highlighter: "#f5b301",
+  brush: "#00bcd4",
+  "arrow-up": "#089981",
+  "arrow-down": "#f23645",
+  rect: "#089981",
+  "rotated-rect": "#089981",
+  triangle: "#9c27b0",
+  polyline: "#9c27b0",
+  "elliott-correction": "#ff9800",
+  flag: "#f23645",
+  pin: "#f23645",
+  signpost: "#f5b301",
+  "price-label": "#089981",
+  "price-note": "#089981",
+  post: "#9c27b0",
+  idea: "#9c27b0",
+});
+
+export function defaultToolColor(type) {
+  return TOOL_DEFAULT_COLORS[type] || "#2962ff";
+}
+
 export function parseFibLevels(raw) {
   const parts = String(raw ?? "")
     .split(/[,\s]+/)

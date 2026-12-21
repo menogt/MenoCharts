@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-21
+
+### Added
+- **TradingView-Style Multi-Color Drawing Tools & Fibonacci Palette:** Upgraded Fib Retracement, Trend-Based Fib Extension, Fib Channel, Fib Fan, Fib Time Zones, Fib Circles/Arcs/Wedge, Gann Fan/Box/Square, Pitchforks, Regression Trend, Volume Profile POC, and default tool colors (yellow highlighter, cyan brush, teal rectangles, purple triangles, red flags/pins) with classic multi-color levels and translucent shaded zone bands.
+- **Per-Level Fibonacci Color Customization & Presets:** Added 1-click **Multi / Single** color toggle to the floating Quick-Style Toolbar, plus **Classic Rainbow**, **Golden Zone**, **ICT / OTE**, and **Single Color** presets, shaded band toggle, and per-level color pickers in Drawing Settings.
+
+### Fixed
+- **Windows System Tray Exit Crash (`Object reference not set to an instance of an object`):** Fixed double-disposal `NullReferenceException` on `tray.Icon` / `ContextMenuStrip` when exiting Meno Charts or Meno Charts MT5 from the taskbar system tray dropdown.
+
 ## [1.5.1] - 2026-12-21
 
 ### Added
@@ -33,6 +42,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 - Stabilized offline spot-gold provider tests by stubbing `globalThis.WebSocket` when running in isolated CI environments.
 
-[Unreleased]: https://github.com/menogt/MenoCharts/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/menogt/MenoCharts/compare/v1.5.2...HEAD
+[1.5.2]: https://github.com/menogt/MenoCharts/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/menogt/MenoCharts/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/menogt/MenoCharts/releases/tag/v1.5.0

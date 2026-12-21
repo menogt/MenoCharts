@@ -2171,3 +2171,43 @@ a#tv-attr-logo,
 }
 .range-row input[type="range"] { flex: 1; accent-color: var(--accent); }
 .range-row b { width: 34px; text-align: right; color: var(--text); font-weight: 600; }
+.df-dot.df-rainbow {
+  background: conic-gradient(#f44336, #ff9800, #4caf50, #009688, #2962ff, #9c27b0, #f44336);
+}
+.fib-mode-opts {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.fib-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.fib-lv-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+  margin-top: 7px;
+}
+.fib-lv-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  font: 11px/1 var(--mono);
+  color: var(--text);
+  cursor: pointer;
+}
+.fib-lv-chip input[type="color"] {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 3px;
+  background: transparent;
+  cursor: pointer;
+}

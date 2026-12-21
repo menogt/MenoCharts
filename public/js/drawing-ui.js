@@ -1,5 +1,8 @@
 import { api, esc } from "./api.js";
-import { TOOLS, TOOL_BY_ID, FIB_LEVELS, FIB_EXT_LEVELS, parseFibLevels, toolHelp } from "./drawing-tools.js";
+import {
+  TOOLS, TOOL_BY_ID, FIB_LEVELS, FIB_EXT_LEVELS, FIB_TOOL_IDS,
+  FIB_COLOR_PRESETS, fibLevelColor, defaultToolColor, parseFibLevels, toolHelp,
+} from "./drawing-tools.js";
 import { enforceLockedRr } from "../lib/position-math.js";
 
 const svg = (body) => `<svg viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
@@ -411,7 +414,9 @@ export function mountDrawingToolbar(paneEl, pane) {
     }
     bar.hidden = false;
     const def = TOOL_BY_ID[d.type];
-    const strokeHex = safeHex(d.color, d.type === "fib" ? "#787b86" : "#2962ff");
+    const isMultiTool = FIB_TOOL_IDS.has(d.type) || d.type === "gann-fan";
+    const isMultiActive = isMultiTool && d.fibColorMode !== "single";
+    const strokeHex = safeHex(d.color, defaultToolColor(d.type));
     const strokePct = Math.round((Number.isFinite(Number(d.opacity)) ? Number(d.opacity) : 1) * 100);
     const fillHex = safeHex(d.fillColor || strokeHex, strokeHex);
     const fillPct = Number.isFinite(Number(d.fillOpacity)) ? Math.round(Number(d.fillOpacity) * 100) : null;
@@ -422,6 +427,10 @@ export function mountDrawingToolbar(paneEl, pane) {
     bar.innerHTML = `
       <span class="df-title" title="${esc(def?.label || d.type)}">${esc(def?.label || d.type)}</span>
       <div class="df-sep"></div>
+      ${isMultiTool ? `<button type="button" class="df-btn ${isMultiActive ? "active" : ""}" data-df="toggle-fib-mode" title="Toggle multi-color Fib levels vs single color">
+        <span class="df-dot ${isMultiActive ? "df-rainbow" : ""}" ${isMultiActive ? "" : `style="background:${strokeHex}"`}></span>
+        <span>${isMultiActive ? "Multi" : "Single"}</span>
+      </button>` : ""}
       <div class="df-pop-wrap">
         <button type="button" class="df-btn ${openMenu === "stroke" ? "active" : ""}" data-df="toggle-stroke" title="Stroke color &amp; opacity">
           <span class="df-dot" style="background:${strokeHex};opacity:${strokePct / 100}"></span>
@@ -463,7 +472,20 @@ export function mountDrawingToolbar(paneEl, pane) {
       if (!current || current.locked) return;
       if (openMenu === "stroke") {
         const hex = bar.querySelector('input[name="qStroke"]')?.value;
-        if (validHex(hex)) current.color = hex;
+        if (validHex(hex)) {
+          current.color = hex;
+          if (FIB_TOOL_IDS.has(current.type) || current.type === "gann-fan") {
+            current.fibColorMode = "single";
+            const modeBtn = bar.querySelector('[data-df="toggle-fib-mode"]');
+            if (modeBtn) {
+              modeBtn.classList.remove("active");
+              const dot = modeBtn.querySelector(".df-dot");
+              if (dot) { dot.classList.remove("df-rainbow"); dot.setAttribute("style", `background:${hex}`); }
+              const lbl = modeBtn.querySelector("span:last-child");
+              if (lbl) lbl.textContent = "Single";
+            }
+          }
+        }
       } else if (openMenu === "fill") {
         const isAuto = bar.querySelector('input[name="qFillNone"]')?.checked;
         const hex = bar.querySelector('input[name="qFill"]')?.value;
@@ -523,8 +545,28 @@ export function mountDrawingToolbar(paneEl, pane) {
       pane.app.toast("Unlock this drawing before changing its style.");
       return;
     }
-    if (act === "no-fill") { d.fillOpacity = 0; persistSelected(); render(); return; }
-    if (act === "auto-fill") { delete d.fillColor; delete d.fillOpacity; persistSelected(); render(); return; }
+    if (act === "toggle-fib-mode") {
+      if (d.locked) { pane.app.toast("Unlock this drawing before changing its style."); return; }
+      d.fibColorMode = d.fibColorMode === "single" ? "multi" : "single";
+      persistSelected();
+      render();
+      return;
+    }
+    if (act === "no-fill") {
+      d.fillOpacity = 0;
+      if (FIB_TOOL_IDS.has(d.type) || d.type === "gann-fan") d.fibBackground = false;
+      persistSelected();
+      render();
+      return;
+    }
+    if (act === "auto-fill") {
+      delete d.fillColor;
+      delete d.fillOpacity;
+      if (FIB_TOOL_IDS.has(d.type) || d.type === "gann-fan") delete d.fibBackground;
+      persistSelected();
+      render();
+      return;
+    }
     if (widthBtn) { d.width = Number(widthBtn.dataset.dfWidth); persistSelected(); render(); return; }
     if (styleBtn) { d.lineStyle = styleBtn.dataset.dfStyle; persistSelected(); render(); return; }
   };
@@ -559,6 +601,7 @@ const STYLE_SNAPSHOT_KEYS = [
   "color", "opacity", "fillColor", "fillOpacity", "textColor",
   "fontSize", "bold", "label", "width", "lineStyle",
   "extendLeft", "extendRight", "levels", "reverse",
+  "fibColorMode", "fibBackground", "levelColors",
 ];
 
 export function editDrawing(app, drawing, { creating = false, save, cancel = () => {} }) {
@@ -570,7 +613,7 @@ export function editDrawing(app, drawing, { creating = false, save, cancel = () 
     <textarea name="drawingText" rows="${input === "table" ? 5 : 3}" maxlength="2000">${esc(drawing.text || "")}</textarea></label>` : "";
   const url = input === "link" ? `<label class="field">Link<input name="drawingUrl" type="url" required maxlength="2048" placeholder="https://" value="${esc(drawing.url || "")}"></label>` : "";
   const image = input === "image" ? '<label class="field">Image (PNG, JPEG or WebP, up to 5 MB)<input name="drawingImage" type="file" accept="image/png,image/jpeg,image/webp"></label>' : "";
-  const fallbackStroke = drawing.type === "fib" ? "#787b86" : "#2962ff";
+  const fallbackStroke = defaultToolColor(drawing.type);
   const color = safeHex(drawing.color, fallbackStroke);
   const strokeOpacityPct = Math.round((Number.isFinite(Number(drawing.opacity)) ? Number(drawing.opacity) : 1) * 100);
   const fillHex = safeHex(drawing.fillColor || color, color);
@@ -579,9 +622,20 @@ export function editDrawing(app, drawing, { creating = false, save, cancel = () 
   const fontSize = Number(drawing.fontSize) || 12;
   const checked = drawing.reverse ? "checked" : "";
   const isFib = drawing.type === "fib" || drawing.type === "fib-extension";
+  const isMultiColorTool = FIB_TOOL_IDS.has(drawing.type) || drawing.type === "gann-fan";
+  const fibMode = drawing.fibColorMode === "single" ? "single" : "multi";
+  const fibBgChecked = drawing.fibBackground !== false ? "checked" : "";
   const canExtend = drawing.type === "trend" || isFib;
   const defaultLevels = drawing.type === "fib" ? FIB_LEVELS : FIB_EXT_LEVELS;
-  const fibLevelsStr = (Array.isArray(drawing.levels) && drawing.levels.length ? drawing.levels : defaultLevels).join(", ");
+  const activeLevels = Array.isArray(drawing.levels) && drawing.levels.length ? drawing.levels : defaultLevels;
+  const fibLevelsStr = activeLevels.join(", ");
+  const renderFibLevelColors = (levelsList, colorMap) => levelsList.map((ratio, idx) => {
+    const lvHex = fibLevelColor(ratio, colorMap, idx);
+    return `<label class="fib-lv-chip" title="Color for level ${esc(ratio)}">
+      <input type="color" data-fib-lv="${esc(ratio)}" value="${lvHex}" aria-label="Level ${esc(ratio)} color">
+      <span>${esc(ratio)}</span>
+    </label>`;
+  }).join("");
   const refTf = drawing.visibility?.tf || app.active?.cfg?.tf || "1D";
   const visMode = drawing.visibility?.mode || "all";
   const visOptions = [
@@ -618,7 +672,10 @@ export function editDrawing(app, drawing, { creating = false, save, cancel = () 
   const snapshot = {};
   if (!creating) {
     for (const k of STYLE_SNAPSHOT_KEYS) {
-      if (k in drawing) snapshot[k] = Array.isArray(drawing[k]) ? [...drawing[k]] : drawing[k];
+      if (k in drawing) {
+        const v = drawing[k];
+        snapshot[k] = Array.isArray(v) ? [...v] : (v && typeof v === "object" ? { ...v } : v);
+      }
     }
   }
 
@@ -650,7 +707,20 @@ export function editDrawing(app, drawing, { creating = false, save, cancel = () 
       <label class="field">Extend left <input type="checkbox" name="drawingExtendLeft" ${drawing.extendLeft ? "checked" : ""}></label>
       <label class="field">Extend right <input type="checkbox" name="drawingExtendRight" ${drawing.extendRight ? "checked" : ""}></label>
     </div>` : ""}
-    ${isFib ? `<label class="field">Fibonacci levels (comma-separated)<input type="text" name="drawingFibLevels" value="${esc(fibLevelsStr)}" placeholder="0, 0.236, 0.382, 0.5, 0.618, 0.705, 0.786, 1, 1.618"></label>` : ""}
+    ${isMultiColorTool ? `<div class="style-section fib-color-section">
+      <div class="color-ctrl-head" style="margin-bottom:6px">
+        <span>${isFib ? "Fibonacci Colors &amp; Levels" : "Multi-Color Levels"}</span>
+        <div class="fib-mode-opts">
+          <label class="color-none-lbl"><input type="checkbox" name="drawingFibMulti" ${fibMode === "multi" ? "checked" : ""}> Multi-color</label>
+          <label class="color-none-lbl"><input type="checkbox" name="drawingFibBg" ${fibBgChecked}> Shaded bands</label>
+        </div>
+      </div>
+      ${isFib ? `<div class="fib-preset-row">
+        ${Object.entries(FIB_COLOR_PRESETS).map(([k, p]) => `<button type="button" class="btn small" data-fib-preset="${esc(k)}">${esc(p.label)}</button>`).join("")}
+      </div>
+      <label class="field" style="margin-top:6px">Fibonacci levels (comma-separated)<input type="text" name="drawingFibLevels" value="${esc(fibLevelsStr)}" placeholder="0, 0.236, 0.382, 0.5, 0.618, 0.705, 0.786, 1, 1.618"></label>
+      <div class="fib-lv-grid" data-fib-lv-grid>${renderFibLevelColors(activeLevels, drawing.levelColors)}</div>` : ""}
+    </div>` : ""}
     ${drawing.type === "fib-spiral" ? `<label class="field">Reverse direction <input type="checkbox" name="drawingReverse" ${checked}></label>` : ""}
     ${posFields}`;
 
@@ -693,9 +763,20 @@ export function editDrawing(app, drawing, { creating = false, save, cancel = () 
       out.extendLeft = fd.has("drawingExtendLeft");
       out.extendRight = fd.has("drawingExtendRight");
     }
+    if (isMultiColorTool) {
+      out.fibColorMode = fd.has("drawingFibMulti") ? "multi" : "single";
+      out.fibBackground = fd.has("drawingFibBg");
+    }
     if (isFib && fd.has("drawingFibLevels")) {
       const parsed = parseFibLevels(fd.get("drawingFibLevels"));
       if (parsed) out.levels = parsed;
+      const customMap = {};
+      form.querySelectorAll("[data-fib-lv]").forEach((inp, idx) => {
+        const key = inp.dataset.fibLv;
+        const val = String(inp.value || "").trim().toLowerCase();
+        if (validHex(val) && val !== fibLevelColor(Number(key), null, idx)) customMap[key] = val;
+      });
+      out.levelColors = Object.keys(customMap).length ? customMap : undefined;
     }
     return out;
   };
@@ -716,13 +797,47 @@ export function editDrawing(app, drawing, { creating = false, save, cancel = () 
     if (st.textColor) drawing.textColor = st.textColor; else delete drawing.textColor;
     if (!hasText) { if (st.label) drawing.label = st.label; else delete drawing.label; }
     if (canExtend) { drawing.extendLeft = st.extendLeft; drawing.extendRight = st.extendRight; }
+    if (isMultiColorTool) {
+      drawing.fibColorMode = st.fibColorMode;
+      drawing.fibBackground = st.fibBackground;
+    }
     if (st.levels) drawing.levels = st.levels;
+    if (isFib) {
+      if (st.levelColors) drawing.levelColors = { ...st.levelColors };
+      else delete drawing.levelColors;
+    }
     if (drawing.type === "fib-spiral") drawing.reverse = form.elements.drawingReverse?.checked;
     app.active?.drawings?.update();
   };
 
   if (!creating) {
     wireColorControls(form, applyLivePreview);
+    const fibGrid = form.querySelector("[data-fib-lv-grid]");
+    const syncFibGridFromInput = (overrideColors = null) => {
+      if (!fibGrid || !form.elements.drawingFibLevels) return;
+      const parsed = parseFibLevels(form.elements.drawingFibLevels.value);
+      if (!parsed) return;
+      const currentMap = overrideColors || {};
+      if (!overrideColors) {
+        fibGrid.querySelectorAll("[data-fib-lv]").forEach((inp) => { currentMap[inp.dataset.fibLv] = inp.value; });
+      }
+      fibGrid.innerHTML = renderFibLevelColors(parsed, currentMap);
+    };
+    form.elements.drawingFibLevels?.addEventListener("change", () => syncFibGridFromInput());
+    form.addEventListener("click", (ev) => {
+      const presetBtn = ev.target.closest("[data-fib-preset]");
+      if (!presetBtn) return;
+      const preset = FIB_COLOR_PRESETS[presetBtn.dataset.fibPreset];
+      if (!preset) return;
+      if (form.elements.drawingFibMulti) form.elements.drawingFibMulti.checked = preset.fibColorMode !== "single";
+      if (form.elements.drawingFibBg) form.elements.drawingFibBg.checked = preset.fibBackground !== false;
+      if (preset.levels && form.elements.drawingFibLevels) {
+        const list = drawing.type === "fib-extension" && presetBtn.dataset.fibPreset === "classic" ? FIB_EXT_LEVELS : preset.levels;
+        form.elements.drawingFibLevels.value = list.join(", ");
+        syncFibGridFromInput(preset.levelColors || {});
+      }
+      applyLivePreview();
+    });
     form.addEventListener("input", applyLivePreview);
     form.addEventListener("change", applyLivePreview);
 
@@ -754,6 +869,12 @@ export function editDrawing(app, drawing, { creating = false, save, cancel = () 
         if (form.elements.drawingFontSize) form.elements.drawingFontSize.value = "12";
         if (form.elements.drawingBold) form.elements.drawingBold.checked = false;
         if (form.elements.drawingLabel) form.elements.drawingLabel.value = "";
+        if (form.elements.drawingFibMulti) form.elements.drawingFibMulti.checked = true;
+        if (form.elements.drawingFibBg) form.elements.drawingFibBg.checked = true;
+        if (isFib && form.elements.drawingFibLevels) {
+          form.elements.drawingFibLevels.value = defaultLevels.join(", ");
+          syncFibGridFromInput({});
+        }
         applyLivePreview();
       };
     }
@@ -923,10 +1044,15 @@ export function editDrawing(app, drawing, { creating = false, save, cancel = () 
         const nextVis = String(values.get("drawingVisibility") || "all");
         if (nextVis === "all") delete next.visibility;
         else next.visibility = { mode: nextVis, tf: refTf };
+        if (isMultiColorTool) {
+          if (st.fibColorMode === "single") next.fibColorMode = "single"; else delete next.fibColorMode;
+          if (st.fibBackground === false) next.fibBackground = false; else delete next.fibBackground;
+        }
         if (isFib && values.has("drawingFibLevels")) {
           const parsed = parseFibLevels(values.get("drawingFibLevels"));
           if (!parsed) throw new Error("Enter comma-separated numbers for Fibonacci levels (e.g. 0, 0.382, 0.5, 0.618, 0.705, 0.786, 1, 1.618).");
           next.levels = parsed;
+          if (st.levelColors) next.levelColors = st.levelColors; else delete next.levelColors;
         }
       }
       if (!form.isConnected || app.onModalClose !== cancelAndRestore) return;
