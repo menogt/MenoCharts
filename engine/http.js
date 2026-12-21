@@ -16,7 +16,7 @@ import { getOrderbook } from "./orderbook.js";
 import { optimizeStrategy, portfolioBacktest } from "./quant-api.js";
 import { ingestBridgeBars, ingestBridgeTick, listBridgeSymbols } from "./mt5-bridge.js";
 import { isPublicDemo } from "./demo-guard.js";
-import { editionInfo, isLimitedTest, isWebMode, limitedLimits, sanitizeStateForEdition } from "./web-security.js";
+import { editionInfo, isLimitedTest, isLoopbackSocket, isWebMode, limitedLimits, sanitizeStateForEdition } from "./web-security.js";
 import { timingSafeEqual } from "node:crypto";
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
@@ -193,9 +193,18 @@ export function createV1Handler({ db, stateDb, wsServer, streamHub, bridgeContro
       return true;
     }
 
-    const checkBridgeAuth = () => {
+    const checkBridgeAuth = ({ requireLoopback = false } = {}) => {
+      const loopback = isLoopbackSocket(req);
+      if (requireLoopback && !loopback) {
+        throw httpError(403, "Local MT5 bridge control is restricted to loopback connections.");
+      }
       const token = process.env.MENO_BRIDGE_TOKEN;
-      if (!token) return;
+      if (!token) {
+        if (!loopback) {
+          throw httpError(403, "Set MENO_BRIDGE_TOKEN to allow non-loopback MT5 bridge ingestion.");
+        }
+        return;
+      }
       const got = String(req.headers["x-meno-bridge-token"] || "");
       const a = Buffer.from(token);
       const b = Buffer.from(got);
@@ -224,14 +233,14 @@ export function createV1Handler({ db, stateDb, wsServer, streamHub, bridgeContro
     }
 
     if (pathname === "/api/v1/bridge/start" && req.method === "POST") {
-      checkBridgeAuth();
+      checkBridgeAuth({ requireLoopback: true });
       if (!bridgeController) throw httpError(500, "MT5 bridge controller unavailable.");
       send(res, 200, bridgeController.start(await readBody(req, 16e3)));
       return true;
     }
 
     if (pathname === "/api/v1/bridge/stop" && req.method === "POST") {
-      checkBridgeAuth();
+      checkBridgeAuth({ requireLoopback: true });
       if (!bridgeController) throw httpError(500, "MT5 bridge controller unavailable.");
       send(res, 200, bridgeController.stop());
       return true;

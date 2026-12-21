@@ -158,6 +158,16 @@ export class App {
       };
       window.addEventListener("pagehide", flushOnLeave);
       window.addEventListener("beforeunload", flushOnLeave);
+      window.__menoFlushState = () => {
+        if (this.saveTimer) {
+          clearTimeout(this.saveTimer);
+          this.saveTimer = null;
+          return this.flushState();
+        }
+        this.state.panes = this.panes.map((p) => p.cfg);
+        this.state.active = this.panes.indexOf(this.active);
+        return this.saveQueue;
+      };
     }
   }
 

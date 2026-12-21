@@ -177,18 +177,27 @@ function lanAddresses() {
     .map((i) => i.address);
 }
 
-function serveStatic(res, baseDir, rel) {
+function serveStatic(req, res, baseDir, rel) {
   const file = path.normalize(path.join(baseDir, rel));
   if (!file.startsWith(baseDir + path.sep)) return send(res, 403, "Forbidden");
   fs.stat(file, (err, st) => {
     if (err || !st.isFile()) return send(res, 404, "Not found");
-    res.writeHead(200, {
+    const etag = `W/"${st.size.toString(16)}-${Math.trunc(st.mtimeMs).toString(16)}"`;
+    const cacheControl = rel.startsWith("vendor/")
+      ? "public, max-age=86400"
+      : "no-cache";
+    const headers = {
       ...securityHeaders(indexCspHash()),
       "Content-Type": MIME[path.extname(file)] || "application/octet-stream",
-      "Cache-Control": rel.startsWith("vendor/")
-        ? "public, max-age=86400"
-        : "no-cache",
-    });
+      "Cache-Control": cacheControl,
+      ETag: etag,
+    };
+    if (req.headers["if-none-match"] === etag) {
+      res.writeHead(304, headers);
+      return res.end();
+    }
+    res.writeHead(200, headers);
+    if (req.method === "HEAD") return res.end();
     fs.createReadStream(file).pipe(res);
   });
 }
@@ -328,12 +337,12 @@ async function handle(req, res) {
 
   if (!p.startsWith("/api/")) {
     if (p === "/" || p === "/index.html")
-      return serveStatic(res, PUBLIC, "index.html");
+      return serveStatic(req, res, PUBLIC, "index.html");
     if (p.startsWith("/custom/")) {
       if (demoBlocked(req.method, p)) return send(res, 403, "Disabled in web mode.");
-      return serveStatic(res, CUSTOM, p.slice(8));
+      return serveStatic(req, res, CUSTOM, p.slice(8));
     }
-    return serveStatic(res, PUBLIC, p.slice(1));
+    return serveStatic(req, res, PUBLIC, p.slice(1));
   }
 
   try {
@@ -350,7 +359,7 @@ async function handle(req, res) {
       const file = IMAGE_TYPES.map((ext) => `${id}.${ext}`).find((name) => fs.existsSync(path.join(DRAWING_IMAGES, name)));
       if (!file) return send(res, 404, "Image not found");
       res.setHeader("X-Content-Type-Options", "nosniff");
-      return serveStatic(res, DRAWING_IMAGES, file);
+      return serveStatic(req, res, DRAWING_IMAGES, file);
     }
     if (p === "/api/health") {
       const demo = isPublicDemo();
@@ -506,6 +515,7 @@ async function handle(req, res) {
     if (p === "/api/import/bars" && req.method === "POST")
       return send(res, 200, imports.importBars(q.name, await readText(req)));
     if (p === "/api/import/signal" && req.method === "POST") {
+      if (!isLoopbackSocket(req)) return send(res, 403, { error: "Signal indicator import is restricted to loopback connections." });
       const name = imports.cleanName(q.name);
       const sig = imports.parseSignals(await readText(req, 100e6));
       const file = `signal-${name.toLowerCase()}.js`;
@@ -590,6 +600,7 @@ async function handle(req, res) {
     if (p === "/api/custom") {
       if (req.method === "GET") return send(res, 200, listCustom());
       if (req.method === "POST") {
+        if (!isLoopbackSocket(req)) return send(res, 403, { error: "Custom indicator writes are restricted to loopback connections." });
         let { name, code } = await readBody(req);
         code = String(code || "");
         // Agents often write CommonJS; it means the same thing, so take it.
@@ -621,6 +632,7 @@ async function handle(req, res) {
       }
     }
     if (p.startsWith("/api/custom/") && req.method === "DELETE") {
+      if (!isLoopbackSocket(req)) return send(res, 403, { error: "Custom indicator deletion is restricted to loopback connections." });
       const file = path.basename(p.slice(12));
       fs.rmSync(path.join(CUSTOM, file), { force: true });
       return send(res, 200, { ok: true });
@@ -630,7 +642,7 @@ async function handle(req, res) {
         return send(res, 403, { error: "Shutdown disabled." });
       }
       // Lets the installer stop a running copy before updating it, on any OS.
-      engine.close();
+      engine.close({ closeDbs: true });
       send(res, 200, { ok: true });
       setTimeout(() => process.exit(0), 100);
       return;
@@ -711,7 +723,7 @@ if (isMain) {
   if (process.argv.includes("--open") || process.env.QT_OPEN === "1")
     openBrowser(url);
   const bye = () => {
-    engine.close();
+    engine.close({ closeDbs: true });
     console.log("\n  Stopped.");
     process.exit(0);
   };

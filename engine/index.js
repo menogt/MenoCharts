@@ -1,8 +1,8 @@
 // Meno Engine entry point: coordinates SQLite storage, multiplexed WebSocket
 // streaming, upstream collectors, provider registry, MT5 bridge, and /api/v1/* HTTP routes.
 
-import { getMarketDb } from "./db.js";
-import { getStateDb } from "./state-db.js";
+import { getMarketDb, closeAllMarketDbs } from "./db.js";
+import { getStateDb, closeAllStateDbs } from "./state-db.js";
 import { MenoWsServer } from "./ws-server.js";
 import { StreamHub } from "./stream-hub.js";
 import { createV1Handler } from "./http.js";
@@ -42,11 +42,16 @@ export function createEngine({ dataDir, rootDir, portFn, version, allowRequest, 
         wsServer.close();
       });
     },
-    close() {
+    close({ closeDbs = false } = {}) {
       unsubAlerts();
       bridgeController.stop();
       streamHub.close();
       wsServer.close();
+      if (closeDbs) {
+        alerts.stop();
+        closeAllStateDbs();
+        closeAllMarketDbs();
+      }
     },
   };
 }
