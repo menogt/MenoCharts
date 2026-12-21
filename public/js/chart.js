@@ -1466,7 +1466,9 @@ export class ChartPane {
     const def = this.app.settings?.drawingDefaults?.[item?.type];
     if (!def || typeof def !== "object") return item;
     for (const [k, v] of Object.entries(def)) {
-      if (item[k] === undefined && v !== undefined) item[k] = Array.isArray(v) ? [...v] : v;
+      if (item[k] === undefined && v !== undefined) {
+        item[k] = Array.isArray(v) ? [...v] : (v && typeof v === "object" ? { ...v } : v);
+      }
     }
     return item;
   }

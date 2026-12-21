@@ -77,46 +77,61 @@ internal sealed class Desktop : ApplicationContext
 {
     private readonly Terminal terminal;
     private readonly NotifyIcon tray;
+    private readonly ContextMenuStrip menu;
+    private readonly Icon trayIcon;
     private readonly ToolStripMenuItem open;
     private readonly ToolStripMenuItem exit;
     private readonly System.Windows.Forms.Timer timer;
     private readonly EventWaitHandle reopen;
     private readonly Task startup;
     private bool opened;
+    private bool exiting;
+    private bool disposed;
 
     internal Desktop(string home, EventWaitHandle reopen)
     {
         this.reopen = reopen;
         terminal = new Terminal(home);
-        open = new ToolStripMenuItem("Open Meno Charts", null, delegate { OpenWindow(); });
+        open = new ToolStripMenuItem("Open " + Program.Title, null, delegate { OpenWindow(); });
         open.Enabled = false;
-        exit = new ToolStripMenuItem("Exit Meno Charts", null, delegate { ExitThread(); });
+        exit = new ToolStripMenuItem("Exit " + Program.Title, null, delegate { RequestExit(); });
         exit.Enabled = false;
-        var menu = new ContextMenuStrip();
+        menu = new ContextMenuStrip();
         menu.Items.AddRange(new ToolStripItem[] { open, exit });
-        Icon icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        try { trayIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
+        catch { trayIcon = null; }
         tray = new NotifyIcon {
-            Text = "Starting Meno Charts...",
-            Icon = icon ?? SystemIcons.Application,
+            Text = "Starting " + Program.Title + "...",
+            Icon = trayIcon ?? SystemIcons.Application,
             ContextMenuStrip = menu,
             Visible = true,
         };
-        tray.DoubleClick += delegate { if (open.Enabled) OpenWindow(); };
+        tray.DoubleClick += delegate { if (!exiting && open.Enabled) OpenWindow(); };
         startup = Task.Run((Action)terminal.Start);
         timer = new System.Windows.Forms.Timer { Interval = 250 };
         timer.Tick += OnTick;
         timer.Start();
     }
 
+    private void RequestExit()
+    {
+        if (exiting || disposed) return;
+        exiting = true;
+        try { timer.Stop(); } catch { }
+        try { tray.Visible = false; } catch { }
+        ExitThread();
+    }
+
     private void OnTick(object sender, EventArgs args)
     {
+        if (exiting || disposed) return;
         if (!startup.IsCompleted) return;
         if (startup.IsFaulted || !terminal.Running)
         {
-            var message = startup.IsFaulted ? startup.Exception.GetBaseException().Message : "Meno Charts stopped unexpectedly.";
+            var message = startup.IsFaulted ? startup.Exception.GetBaseException().Message : Program.Title + " stopped unexpectedly.";
             timer.Stop();
             MessageBox.Show(message, Program.Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
-            ExitThread();
+            RequestExit();
             return;
         }
         if (!opened)
@@ -132,6 +147,7 @@ internal sealed class Desktop : ApplicationContext
 
     private void OpenWindow()
     {
+        if (exiting || disposed) return;
         try { terminal.OpenWindow(); }
         catch (Exception error)
         {
@@ -141,15 +157,25 @@ internal sealed class Desktop : ApplicationContext
 
     protected override void Dispose(bool disposing)
     {
+        if (disposed) return;
+        disposed = true;
+        exiting = true;
         if (disposing)
         {
-            timer.Dispose();
-            tray.Visible = false;
-            tray.ContextMenuStrip.Dispose();
-            var icon = tray.Icon;
-            tray.Dispose();
-            if (icon != SystemIcons.Application) icon.Dispose();
-            terminal.Dispose();
+            try { if (timer != null) { timer.Stop(); timer.Dispose(); } } catch { }
+            try
+            {
+                if (tray != null)
+                {
+                    tray.Visible = false;
+                    tray.ContextMenuStrip = null;
+                    tray.Dispose();
+                }
+            }
+            catch { }
+            try { if (menu != null) menu.Dispose(); } catch { }
+            try { if (trayIcon != null && trayIcon != SystemIcons.Application) trayIcon.Dispose(); } catch { }
+            try { if (terminal != null) terminal.Dispose(); } catch { }
         }
         base.Dispose(disposing);
     }
@@ -162,6 +188,7 @@ internal sealed class Terminal : IDisposable
     private Process server;
     private int port;
     private string startupError;
+    private bool disposed;
 
     internal Terminal(string home) { this.home = home; }
 
@@ -262,30 +289,40 @@ internal sealed class Terminal : IDisposable
 
     public void Dispose()
     {
-        if (server != null)
+        if (disposed) return;
+        disposed = true;
+        var proc = server;
+        server = null;
+        if (proc != null)
         {
-            if (Running)
+            try
             {
-                try
+                if (port > 0 && !proc.HasExited)
                 {
-                    var request = (HttpWebRequest)WebRequest.Create(Url + "/api/shutdown");
-                    request.Method = "POST";
-                    request.Headers["x-qt"] = "1";
-                    request.ContentLength = 0;
-                    request.Proxy = null;
-                    request.Timeout = 800;
-                    using (request.GetResponse()) { }
+                    try
+                    {
+                        var request = (HttpWebRequest)WebRequest.Create(Url + "/api/shutdown");
+                        request.Method = "POST";
+                        request.Headers["x-qt"] = "1";
+                        request.ContentLength = 0;
+                        request.Proxy = null;
+                        request.Timeout = 800;
+                        using (request.GetResponse()) { }
+                    }
+                    catch { }
                 }
-                catch (WebException) { }
+                if (!proc.WaitForExit(1000))
+                {
+                    try { proc.Kill(); } catch { }
+                }
+                try { proc.WaitForExit(1500); } catch { }
             }
-            if (!server.WaitForExit(1000))
+            catch { }
+            finally
             {
-                try { server.Kill(); }
-                catch (InvalidOperationException) { }
+                try { proc.Dispose(); } catch { }
             }
-            server.WaitForExit();
-            server.Dispose();
         }
-        ready.Dispose();
+        try { ready.Dispose(); } catch { }
     }
 }

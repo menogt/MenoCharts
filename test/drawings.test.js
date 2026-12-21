@@ -89,3 +89,42 @@ test("positions use the explicit stop and target and still render legacy two-poi
   const two = drawingGeometry({ type: "long", rr: 2 }, [entry, stop], env);
   assert.ok(two.some((g) => g.text === "Target 140.00"));
 });
+
+test("Fibonacci retracement and extension render classic multi-color levels and shaded bands", () => {
+  const fib = drawingGeometry({ type: "fib" }, anchors.slice(0, 2), env);
+  const bands = fib.filter((g) => g.kind === "path" && g.bandFill && g.fill > 0);
+  assert.equal(bands.length, 7, "8 default Fib levels produce 7 shaded bands between levels");
+  const goldenLabel = fib.find((g) => g.kind === "label" && g.text.startsWith("0.618 · "));
+  const redLabel = fib.find((g) => g.kind === "label" && g.text.startsWith("0.236 · "));
+  const extLabel = fib.find((g) => g.kind === "label" && g.text.startsWith("1.618 · "));
+  assert.equal(goldenLabel?.color, "#009688");
+  assert.equal(redLabel?.color, "#f44336");
+  assert.equal(extLabel?.color, "#2962ff");
+
+  // Custom per-level override + background toggle + single-color mode
+  const custom = drawingGeometry({
+    type: "fib",
+    fibBackground: false,
+    levelColors: { "0.618": "#f5b301" },
+  }, anchors.slice(0, 2), env);
+  assert.equal(custom.filter((g) => g.bandFill).length, 0);
+  assert.equal(custom.find((g) => g.kind === "label" && g.text.startsWith("0.618 · "))?.color, "#f5b301");
+
+  const single = drawingGeometry({ type: "fib", fibColorMode: "single", color: "#ec4899" }, anchors.slice(0, 2), env);
+  assert.equal(single.find((g) => g.kind === "label" && g.text.startsWith("0.618 · "))?.color, undefined);
+});
+
+test("Pitchfork, Regression Trend, Gann Fan and default tools use authentic multi-color styling", () => {
+  const pf = drawingGeometry({ type: "pitchfork" }, anchors.slice(0, 3), env);
+  assert.ok(pf.some((g) => g.kind === "path" && g.color === "#f23645"), "Pitchfork has red median line");
+  assert.ok(pf.some((g) => g.kind === "path" && g.color === "#2962ff"), "Pitchfork has blue outer tines");
+  assert.ok(pf.some((g) => g.kind === "path" && g.color === "#089981"), "Pitchfork has teal inner tines");
+
+  const reg = drawingGeometry({ type: "regression" }, anchors.slice(0, 2), env);
+  assert.ok(reg.some((g) => g.kind === "path" && g.fill > 0 && g.color === "#f23645"), "Regression has red upper band");
+  assert.ok(reg.some((g) => g.kind === "path" && g.fill > 0 && g.color === "#2962ff"), "Regression has blue lower band");
+
+  const gann = drawingGeometry({ type: "gann-fan" }, anchors.slice(0, 2), env);
+  const gannColors = new Set(gann.filter((g) => g.kind === "label").map((g) => g.color));
+  assert.ok(gannColors.size >= 6, "Gann fan uses distinct angle colors");
+});

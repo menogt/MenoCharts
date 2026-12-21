@@ -1,4 +1,4 @@
-import { FIB_LEVELS, FIB_EXT_LEVELS } from "./drawing-tools.js";
+import { FIB_LEVELS, FIB_EXT_LEVELS, fibLevelColor } from "./drawing-tools.js";
 import { VolumeProfile } from "./volume-profile.js";
 import { WAVE_LABELS } from "../lib/elliott.js";
 import { computePositionMetrics, formatPositionSize } from "../lib/position-math.js";
@@ -7,6 +7,9 @@ const TAU = Math.PI * 2;
 const GOLDEN = (1 + Math.sqrt(5)) / 2;
 const GREEN = "#089981";
 const RED = "#f23645";
+const BLUE = "#2962ff";
+const GUIDE_GRAY = "#787b86";
+const GANN_COLORS = ["#f44336", "#ff9800", "#f5b301", "#81c784", "#2962ff", "#009688", "#00bcd4", "#9c27b0", "#e91e63"];
 const FIB_STEPS = [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144];
 const RINGS = [0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.272, 1.618, 2, 2.618, 4.236];
 const point = (x, y) => ({ x, y });
@@ -262,8 +265,17 @@ export function drawingGeometry(d, pts, env) {
       const xa = x(sample.first.time), xb = x(sample.last.time);
       const bands = (p, q) => [point(xa, y(p)), point(xb, y(q))];
       if ([start, last, start + 2 * deviation, last + 2 * deviation, start - 2 * deviation, last - 2 * deviation].some((v) => y(v) == null)) return commands;
-      channel(...bands(start + 2 * deviation, last + 2 * deviation), ...bands(start - 2 * deviation, last - 2 * deviation), false);
-      line(...bands(start, last), { dash: [4, 4] });
+      const [u1, u2] = bands(start + 2 * deviation, last + 2 * deviation);
+      const [m1, m2] = bands(start, last);
+      const [l1, l2] = bands(start - 2 * deviation, last - 2 * deviation);
+      const useCustom = Boolean(d.color);
+      const upCol = useCustom ? d.color : RED;
+      const loCol = useCustom ? d.color : BLUE;
+      path([u1, u2, m2, m1], { closed: true, fill: 0.11, stroke: false, color: upCol, preserveColor: !useCustom });
+      path([m1, m2, l2, l1], { closed: true, fill: 0.11, stroke: false, color: loCol, preserveColor: !useCustom });
+      line(u1, u2, { color: upCol });
+      line(l1, l2, { color: loCol });
+      line(m1, m2, { dash: [4, 4], color: upCol });
     } else {
       const profile = cache("profile", () => VolumeProfile.profile(selectedBars(end), 24, 70));
       if (!profile) {
@@ -278,13 +290,14 @@ export function drawingGeometry(d, pts, env) {
         if (top == null || bottom == null) return;
         const buy = w * profile.up[i] / profile.max, sell = w * profile.down[i] / profile.max;
         const fill = i >= profile.vaLow && i <= profile.vaHigh ? 0.52 : 0.26;
-        if (buy) box(point(edge, top), point(edge + buy, bottom), { color: GREEN, fill, stroke: false, hitFill: true });
-        if (sell) box(point(edge + buy, top), point(edge + buy + sell, bottom), { color: RED, fill, stroke: false, hitFill: true });
+        if (buy) box(point(edge, top), point(edge + buy, bottom), { color: GREEN, fill, stroke: false, hitFill: true, preserveColor: true });
+        if (sell) box(point(edge + buy, top), point(edge + buy + sell, bottom), { color: RED, fill, stroke: false, hitFill: true, preserveColor: true });
       });
       const poc = y(profile.lo + (profile.poc + 0.5) * profile.step);
       if (poc != null) {
-        horizont(poc, edge, Math.max(last, a.x, edge + w), { dash: [4, 3] });
-        label(point(edge + 4, poc - 9), "POC");
+        const pocCol = d.color || RED;
+        horizont(poc, edge, Math.max(last, a.x, edge + w), { dash: [4, 3], color: pocCol });
+        label(point(edge + 4, poc - 9), "POC", { color: pocCol });
       }
     }
     return commands;
@@ -325,11 +338,30 @@ export function drawingGeometry(d, pts, env) {
       const offset = c.y - (a.y + (c.x - a.x) * dx.y / (dx.x || 1));
       const r = point(a.x, is("flat-channel", "disjoint") ? c.y : a.y + offset);
       const s = point(b.x, is("flat-channel") ? c.y : is("disjoint") ? (e?.y ?? c.y) : b.y + offset);
-      channel(a, b, r, s, !is("fib-channel"));
-      if (is("fib-channel")) for (const ratio of RINGS) {
-        const p = lerp(a, r, ratio);
-        line(p, lerp(b, s, ratio));
-        label(add(p, point(4, -8)), String(ratio));
+      if (!is("fib-channel")) {
+        channel(a, b, r, s, true);
+      } else {
+        const multi = d.fibColorMode !== "single";
+        const bgAlpha = d.fibBackground === false ? 0 : (Number.isFinite(Number(d.fillOpacity)) ? Math.max(0, Math.min(0.85, Number(d.fillOpacity))) : 0.11);
+        const ratios = [0, ...RINGS];
+        const segs = ratios.map((ratio, idx) => ({
+          ratio,
+          p: lerp(a, r, ratio),
+          q: lerp(b, s, ratio),
+          col: multi ? fibLevelColor(ratio, d.levelColors, idx) : undefined,
+        }));
+        if (bgAlpha > 0) {
+          for (let i = 1; i < segs.length; i++) {
+            const prev = segs[i - 1], cur = segs[i];
+            path([prev.p, prev.q, cur.q, cur.p], {
+              closed: true, fill: bgAlpha, stroke: false, color: cur.col, preserveColor: multi, bandFill: true,
+            });
+          }
+        }
+        for (const seg of segs) {
+          line(seg.p, seg.q, { color: seg.col, opacity: seg.ratio === 0 || seg.ratio === 0.618 || seg.ratio === 1 ? 1 : 0.85 });
+          label(add(seg.p, point(4, -8)), String(seg.ratio), { color: seg.col });
+        }
       }
       break;
     }
@@ -338,32 +370,49 @@ export function drawingGeometry(d, pts, env) {
     case "modified-schiff":
     case "inside-pitchfork":
     case "pitchfan": {
-      guide(a, b);
+      const useCustom = Boolean(d.color);
+      const medianCol = useCustom ? d.color : RED;
+      const outerCol = useCustom ? d.color : BLUE;
+      const innerCol = useCustom ? d.color : GREEN;
+      line(a, b, { dash: [4, 4], opacity: 0.58, color: useCustom ? d.color : GUIDE_GRAY });
       if (!c) break;
       const mid = lerp(b, c, 0.5);
       const origin = is("schiff") ? point(a.x, (a.y + b.y) / 2)
         : is("modified-schiff") ? lerp(a, b, 0.5)
           : is("inside-pitchfork") ? lerp(a, b, 0.5) : a;
       const v = is("inside-pitchfork") ? sub(c, b) : sub(mid, origin);
-      guide(b, c);
-      ray(origin, add(origin, v));
+      const vLen = length(v);
+      const farV = vLen ? mul(v, (Math.hypot(width, height) + length(origin) + length(b) + length(c) + 1) / vLen) : v;
+      line(b, c, { dash: [4, 4], opacity: 0.58, color: useCustom ? d.color : GUIDE_GRAY });
       if (is("pitchfan")) {
-        for (const ratio of [-1.618, -1, -0.618, 0.618, 1, 1.618]) ray(origin, add(mid, mul(sub(b, mid), ratio)));
+        ray(origin, add(origin, v), false, { color: medianCol });
+        const fanRatios = [-1.618, -1, -0.618, 0.618, 1, 1.618];
+        fanRatios.forEach((ratio, idx) => {
+          const col = useCustom ? d.color : fibLevelColor(Math.abs(ratio), d.levelColors, idx);
+          ray(origin, add(mid, mul(sub(b, mid), ratio)), false, { color: col });
+        });
       } else {
-        ray(b, add(b, v));
-        ray(c, add(c, v));
+        if (vLen) {
+          path([b, add(b, farV), add(mid, farV), mid], { closed: true, fill: 0.08, stroke: false, color: outerCol, preserveColor: !useCustom });
+          path([mid, add(mid, farV), add(c, farV), c], { closed: true, fill: 0.08, stroke: false, color: innerCol, preserveColor: !useCustom });
+        }
+        ray(origin, add(origin, v), false, { color: medianCol });
+        ray(b, add(b, v), false, { color: outerCol });
+        ray(c, add(c, v), false, { color: outerCol });
         for (const k of [0.25, 0.75]) {
           const p = lerp(b, c, k);
-          ray(p, add(p, v), false, { dash: [4, 4], opacity: 0.75 });
+          ray(p, add(p, v), false, { dash: [4, 4], opacity: 0.8, color: innerCol });
         }
       }
       break;
     }
     case "fib":
     case "fib-extension": {
-      guide(a, b);
+      const multi = d.fibColorMode !== "single";
+      const guideStyle = { dash: [4, 4], opacity: 0.65, color: multi ? GUIDE_GRAY : undefined };
+      line(a, b, guideStyle);
       if (is("fib-extension") && !c) break;
-      if (c) guide(b, c);
+      if (c) line(b, c, guideStyle);
       const start = is("fib") ? b.price : c.price;
       const move = (b.price - a.price) * (is("fib") ? -1 : 1);
       const baseLeft = is("fib") ? Math.min(a.x, b.x) : c.x;
@@ -371,63 +420,119 @@ export function drawingGeometry(d, pts, env) {
       const edges = [d.extendLeft ? 0 : baseLeft, d.extendRight ? width : baseRight];
       const defaultLevels = is("fib") ? FIB_LEVELS : FIB_EXT_LEVELS;
       const levels = Array.isArray(d.levels) && d.levels.length ? d.levels : defaultLevels;
-      for (const ratio of levels) {
+      const bgAlpha = d.fibBackground === false ? 0 : (Number.isFinite(Number(d.fillOpacity)) ? Math.max(0, Math.min(0.85, Number(d.fillOpacity))) : 0.14);
+      const items = [];
+      levels.forEach((ratio, idx) => {
         const val = start + move * ratio, py = y(val);
-        if (py == null) continue;
-        horizont(py, ...edges, { opacity: ratio === 0.618 || ratio === 1 ? 1 : 0.65 });
-        label(point(edges[0] + 4, py - 9), `${ratio} · ${price(val)}`);
+        if (py == null) return;
+        items.push({
+          ratio,
+          val,
+          py,
+          col: multi ? fibLevelColor(ratio, d.levelColors, idx) : undefined,
+        });
+      });
+      if (bgAlpha > 0 && items.length > 1) {
+        const sorted = [...items].sort((u, v) => u.py - v.py);
+        for (let i = 1; i < sorted.length; i++) {
+          const prev = sorted[i - 1], cur = sorted[i];
+          const bandCol = cur.ratio === 0 || cur.ratio === 1 ? (prev.col || cur.col) : cur.col;
+          box(point(edges[0], prev.py), point(edges[1], cur.py), {
+            color: bandCol, fill: bgAlpha, stroke: false, preserveColor: multi, bandFill: true,
+          });
+        }
+      }
+      for (const lv of items) {
+        const keyLevel = lv.ratio === 0.618 || lv.ratio === 0.5 || lv.ratio === 1 || lv.ratio === 0;
+        horizont(lv.py, ...edges, { color: lv.col, opacity: keyLevel ? 1 : 0.85 });
+        label(point(edges[0] + 4, lv.py - 9), `${lv.ratio} · ${price(lv.val)}`, { color: lv.col });
       }
       break;
     }
     case "fib-time":
     case "fib-trend-time": {
       if (is("fib-trend-time") && !c) break;
+      const multi = d.fibColorMode !== "single";
+      const bgAlpha = d.fibBackground === false ? 0 : (Number.isFinite(Number(d.fillOpacity)) ? Math.max(0, Math.min(0.85, Number(d.fillOpacity))) : 0.08);
       const first = logical(a.time), span = logical(b.time) - first;
       const base = c ? logical(c.time) : first;
-      for (const k of is("fib-time") ? FIB_STEPS : RINGS.concat(0)) {
+      const ks = is("fib-time") ? FIB_STEPS : [0, ...RINGS];
+      const cols = [];
+      ks.forEach((k, idx) => {
         const px = x(time(base + span * k));
-        if (px == null || px < -30 || px > width + 30) continue;
-        vert(px, { dash: [4, 3] });
-        label(point(px + 4, 16), String(k));
+        if (px == null || px < -30 || px > width + 30) return;
+        cols.push({ k, px, col: multi ? fibLevelColor(k, d.levelColors, idx) : undefined });
+      });
+      if (bgAlpha > 0 && cols.length > 1) {
+        for (let i = 1; i < cols.length; i++) {
+          box(point(cols[i - 1].px, 0), point(cols[i].px, height), {
+            color: cols[i].col, fill: bgAlpha, stroke: false, preserveColor: multi, bandFill: true,
+          });
+        }
+      }
+      for (const col of cols) {
+        vert(col.px, { dash: [4, 3], color: col.col });
+        label(point(col.px + 4, 16), String(col.k), { color: col.col });
       }
       break;
     }
     case "fib-fan":
-    case "gann-fan":
-      guide(a, b);
-      for (const ratio of is("fib-fan") ? [0.236, 0.382, 0.5, 0.618, 0.786, 1] : [0.125, 0.25, 1 / 3, 0.5, 1, 2, 3, 4, 8]) {
+    case "gann-fan": {
+      const multi = d.fibColorMode !== "single";
+      const bgAlpha = d.fibBackground === false ? 0 : (Number.isFinite(Number(d.fillOpacity)) ? Math.max(0, Math.min(0.85, Number(d.fillOpacity))) : 0.08);
+      line(a, b, { dash: [4, 4], opacity: 0.58, color: multi ? GUIDE_GRAY : undefined });
+      const ratios = is("fib-fan") ? [0.236, 0.382, 0.5, 0.618, 0.786, 1] : [0.125, 0.25, 1 / 3, 0.5, 1, 2, 3, 4, 8];
+      const rays = ratios.map((ratio, idx) => {
         const p = point(b.x, a.y + dx.y * ratio);
-        ray(a, p);
-        label(add(p, point(3, -7)), is("fib-fan") ? String(ratio) : (ratio >= 1 ? `${ratio}×1` : `1×${Math.round(1 / ratio)}`));
+        const delta = sub(p, a), dist = length(delta);
+        const far = dist ? add(a, mul(delta, (Math.hypot(width, height) + length(a) + length(p) + 1) / dist)) : p;
+        const col = multi ? (is("fib-fan") ? fibLevelColor(ratio, d.levelColors, idx) : GANN_COLORS[idx % GANN_COLORS.length]) : undefined;
+        return { ratio, p, far, col };
+      });
+      if (bgAlpha > 0 && rays.length > 1) {
+        for (let i = 1; i < rays.length; i++) {
+          path([a, rays[i - 1].far, rays[i].far], {
+            closed: true, fill: bgAlpha, stroke: false, color: rays[i].col, preserveColor: multi, bandFill: true,
+          });
+        }
+      }
+      for (const rItem of rays) {
+        ray(a, rItem.p, false, { color: rItem.col, width: !is("fib-fan") && rItem.ratio === 1 ? 2 : undefined });
+        label(add(rItem.p, point(3, -7)), is("fib-fan") ? String(rItem.ratio) : (rItem.ratio >= 1 ? `${rItem.ratio}×1` : `1×${Math.round(1 / rItem.ratio)}`), { color: rItem.col });
       }
       break;
+    }
     case "fib-circles":
     case "fib-arcs":
     case "fib-wedge":
     case "sector": {
       const r = length(dx);
+      const multi = d.fibColorMode !== "single";
       if (is("fib-circles")) {
-        guide(a, b);
-        for (const ratio of RINGS) {
-          circle(a, Math.abs(dx.x || r) * ratio, Math.abs(dx.y || r) * ratio);
-          label(lerp(a, b, ratio), String(ratio));
-        }
+        line(a, b, { dash: [4, 4], opacity: 0.58, color: multi ? GUIDE_GRAY : undefined });
+        RINGS.forEach((ratio, idx) => {
+          const col = multi ? fibLevelColor(ratio, d.levelColors, idx) : undefined;
+          circle(a, Math.abs(dx.x || r) * ratio, Math.abs(dx.y || r) * ratio, 0, TAU, { color: col });
+          label(lerp(a, b, ratio), String(ratio), { color: col });
+        });
       } else if (is("fib-arcs")) {
-        guide(a, b);
+        line(a, b, { dash: [4, 4], opacity: 0.58, color: multi ? GUIDE_GRAY : undefined });
         const ang = direction(sub(a, b));
-        for (const ratio of [0.382, 0.5, 0.618, 1, 1.618]) {
-          circle(b, r * ratio, r * ratio, ang - Math.PI / 2, Math.PI);
-          label(lerp(b, a, ratio), String(ratio));
-        }
+        [0.382, 0.5, 0.618, 1, 1.618].forEach((ratio, idx) => {
+          const col = multi ? fibLevelColor(ratio, d.levelColors, idx) : undefined;
+          circle(b, r * ratio, r * ratio, ang - Math.PI / 2, Math.PI, { color: col });
+          label(lerp(b, a, ratio), String(ratio), { color: col });
+        });
       } else {
         if (!c || !r) break;
         const from = direction(dx), span = wrap(direction(sub(c, a)) - from + Math.PI) - Math.PI;
         const outer = arcPoints(a, r, r, from, span);
         path([a, ...outer], { closed: true, fill: 0.10 });
-        if (is("fib-wedge")) for (const ratio of [0.236, 0.382, 0.5, 0.618, 0.786, 1.618]) {
-          circle(a, ratio * r, ratio * r, from, span);
-          label(lerp(a, b, ratio), String(ratio));
-        }
+        if (is("fib-wedge")) [0.236, 0.382, 0.5, 0.618, 0.786, 1.618].forEach((ratio, idx) => {
+          const col = multi ? fibLevelColor(ratio, d.levelColors, idx) : undefined;
+          circle(a, ratio * r, ratio * r, from, span, { color: col });
+          label(lerp(a, b, ratio), String(ratio), { color: col });
+        });
       }
       break;
     }
@@ -445,32 +550,36 @@ export function drawingGeometry(d, pts, env) {
     case "gann-box":
     case "gann-square":
     case "gann-fixed": {
+      const useCustom = Boolean(d.color);
+      const gannCols = ["#f44336", "#089981", "#2962ff", "#ff9800"];
       box(a, b, { fill: 0.08 });
       const levels = is("gann-box") ? [0.25, 0.5, 0.75] : [0.2, 0.4, 0.6, 0.8];
-      for (const k of levels) {
-        horizont(a.y + dx.y * k, a.x, b.x);
-        line(point(a.x + dx.x * k, a.y), point(a.x + dx.x * k, b.y));
+      levels.forEach((k, idx) => {
+        const col = useCustom ? d.color : gannCols[idx % gannCols.length];
+        horizont(a.y + dx.y * k, a.x, b.x, { color: col });
+        line(point(a.x + dx.x * k, a.y), point(a.x + dx.x * k, b.y), { color: col });
         if (!is("gann-box")) {
-          guide(a, point(b.x, a.y + dx.y * k));
-          guide(a, point(a.x + dx.x * k, b.y));
-          circle(a, Math.abs(dx.x) * k, Math.abs(dx.y) * k, direction(point(dx.x, 0)), Math.sign(dx.x * dx.y) * Math.PI / 2);
+          line(a, point(b.x, a.y + dx.y * k), { dash: [4, 4], opacity: 0.58, color: col });
+          line(a, point(a.x + dx.x * k, b.y), { dash: [4, 4], opacity: 0.58, color: col });
+          circle(a, Math.abs(dx.x) * k, Math.abs(dx.y) * k, direction(point(dx.x, 0)), Math.sign(dx.x * dx.y) * Math.PI / 2, { color: col });
         }
-      }
-      if (!is("gann-box")) line(a, b);
+      });
+      if (!is("gann-box")) line(a, b, { color: useCustom ? d.color : BLUE });
       break;
     }
     case "measure":
     case "date-range":
     case "both-range": {
-      const mid = lerp(a, b, 0.5), color = b.price >= a.price ? GREEN : RED;
+      const mid = lerp(a, b, 0.5);
+      const color = is("date-range") ? (d.color || BLUE) : (b.price >= a.price ? GREEN : RED);
       if (!is("measure")) {
-        box(a, b, { fill: 0.10, color, hitFill: true });
+        box(a, b, { fill: 0.12, color, hitFill: true, preserveColor: !is("date-range") });
         arrow(point(a.x, mid.y), point(b.x, mid.y), { color }, 8);
         arrow(point(b.x, mid.y), point(a.x, mid.y), { color }, 8);
       }
       if (!is("date-range")) {
         if (is("measure")) {
-          box(a, b, { fill: 0.10, color, hitFill: true });
+          box(a, b, { fill: 0.12, color, hitFill: true, preserveColor: true });
           guide(point(a.x, a.y), point(b.x, a.y));
           guide(point(a.x, b.y), point(b.x, b.y));
         }
@@ -507,8 +616,8 @@ export function drawingGeometry(d, pts, env) {
         riskPct: hasSizing ? (d.riskPct ?? defaults.riskPct ?? 1) : 0,
         spreadPips: d.spreadPips ?? defaults.spreadPips ?? 0,
       });
-      box(point(left, a.y), point(right, yt), { fill: 0.20, color: GREEN, hitFill: true });
-      box(point(left, a.y), point(right, ys), { fill: 0.20, color: RED, hitFill: true });
+      box(point(left, a.y), point(right, yt), { fill: 0.20, color: GREEN, hitFill: true, preserveColor: true });
+      box(point(left, a.y), point(right, ys), { fill: 0.20, color: RED, hitFill: true, preserveColor: true });
       line(point(left, a.y), point(right, a.y), { width: 1.5, color: "#d1d4dc" });
       if (d.showRMultiples ?? defaults.showRMultiples) {
         for (const lv of metrics.rLevels) {
