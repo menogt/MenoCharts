@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-21
+
+### Added
+- Dedicated `PRIVACY.md` documenting local-first storage, zero telemetry, external market-data calls, and SignPath Foundation code signing.
+
+### Fixed
+- Passed `--repo "${GITHUB_REPOSITORY}"` to `gh release create` in `.github/workflows/release.yml` so automated tag releases publish cleanly without a local `.git` checkout in the signing/publishing job, with SignPath Foundation attribution included on GitHub Releases.
+
 ## [1.6.1] - 2026-12-21
 
 ### Security
@@ -59,7 +67,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 - Stabilized offline spot-gold provider tests by stubbing `globalThis.WebSocket` when running in isolated CI environments.
 
-[Unreleased]: https://github.com/menogt/MenoCharts/compare/v1.6.1...HEAD
+[Unreleased]: https://github.com/menogt/MenoCharts/compare/v1.6.2...HEAD
+[1.6.2]: https://github.com/menogt/MenoCharts/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/menogt/MenoCharts/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/menogt/MenoCharts/compare/v1.5.2...v1.6.0
 [1.5.2]: https://github.com/menogt/MenoCharts/compare/v1.5.1...v1.5.2
