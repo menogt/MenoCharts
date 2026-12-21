@@ -5,16 +5,67 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
 
 [assembly: AssemblyTitle("Meno Charts")]
-[assembly: AssemblyDescription("Local desktop launcher for Meno Charts")]
+[assembly: AssemblyDescription("Native Windows desktop application for Meno Charts")]
 [assembly: AssemblyProduct("Meno Charts")]
-[assembly: AssemblyCompany("Meno Charts")]
-[assembly: AssemblyVersion("1.0.3.0")]
+[assembly: AssemblyCompany("Meno Pixels")]
+[assembly: AssemblyVersion("1.6.0.0")]
+
+internal static class NativeMethods
+{
+    internal const int DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
+    internal const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+    internal const int SW_RESTORE = 9;
+
+    [DllImport("dwmapi.dll")]
+    internal static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    [DllImport("user32.dll")]
+    internal static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    internal static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    internal static extern bool SetProcessDPIAware();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+
+    internal static void EnablePerMonitorDpi()
+    {
+        try
+        {
+            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (HANDLE)-4
+            if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
+        }
+        catch { }
+        try { SetProcessDPIAware(); }
+        catch { }
+    }
+
+    internal static void EnableDarkTitleBar(IntPtr handle)
+    {
+        if (handle == IntPtr.Zero) return;
+        int enabled = 1;
+        try
+        {
+            if (DwmSetWindowAttribute(handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref enabled, sizeof(int)) != 0)
+            {
+                DwmSetWindowAttribute(handle, DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1, ref enabled, sizeof(int));
+            }
+        }
+        catch { }
+    }
+}
 
 internal static class Program
 {
@@ -55,10 +106,11 @@ internal static class Program
                 }
                 else
                 {
+                    NativeMethods.EnablePerMonitorDpi();
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
-                    using (var desktop = new Desktop(home, reopen))
-                        Application.Run(desktop);
+                    using (var window = new MainWindow(home, reopen))
+                        Application.Run(window);
                 }
                 return 0;
             }
@@ -68,113 +120,290 @@ internal static class Program
                 else MessageBox.Show(error.Message, Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
             }
-            finally { mutex.ReleaseMutex(); }
+            finally
+            {
+                try { mutex.ReleaseMutex(); }
+                catch { }
+            }
         }
     }
 }
 
-internal sealed class Desktop : ApplicationContext
+internal sealed class MainWindow : Form
 {
-    private readonly Terminal terminal;
-    private readonly NotifyIcon tray;
-    private readonly ContextMenuStrip menu;
-    private readonly Icon trayIcon;
-    private readonly ToolStripMenuItem open;
-    private readonly ToolStripMenuItem exit;
-    private readonly System.Windows.Forms.Timer timer;
+    private static readonly Color BgDark = Color.FromArgb(19, 23, 34);
+    private static readonly Color TextLight = Color.FromArgb(229, 231, 235);
+    private static readonly Color TextMuted = Color.FromArgb(148, 163, 184);
+
+    private readonly string home;
     private readonly EventWaitHandle reopen;
-    private readonly Task startup;
-    private bool opened;
-    private bool exiting;
+    private readonly Terminal terminal;
+    private readonly Panel splash;
+    private readonly Label splashStatus;
+    private readonly System.Windows.Forms.Timer focusTimer;
+    private readonly Icon appIcon;
+    private WebView2 webView;
+    private bool closing;
     private bool disposed;
 
-    internal Desktop(string home, EventWaitHandle reopen)
+    internal MainWindow(string home, EventWaitHandle reopen)
     {
+        this.home = home;
         this.reopen = reopen;
         terminal = new Terminal(home);
-        open = new ToolStripMenuItem("Open " + Program.Title, null, delegate { OpenWindow(); });
-        open.Enabled = false;
-        exit = new ToolStripMenuItem("Exit " + Program.Title, null, delegate { RequestExit(); });
-        exit.Enabled = false;
-        menu = new ContextMenuStrip();
-        menu.Items.AddRange(new ToolStripItem[] { open, exit });
-        try { trayIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
-        catch { trayIcon = null; }
-        tray = new NotifyIcon {
-            Text = "Starting " + Program.Title + "...",
-            Icon = trayIcon ?? SystemIcons.Application,
-            ContextMenuStrip = menu,
-            Visible = true,
+
+        Text = Program.Title;
+        BackColor = BgDark;
+        ForeColor = TextLight;
+        MinimumSize = new Size(900, 560);
+        StartPosition = FormStartPosition.CenterScreen;
+        Size = new Size(1400, 860);
+        KeyPreview = true;
+
+        try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
+        catch { appIcon = null; }
+        if (appIcon != null) Icon = appIcon;
+
+        RestoreWindowBounds();
+
+        splash = new Panel { Dock = DockStyle.Fill, BackColor = BgDark };
+        var titleLbl = new Label {
+            Text = Program.Title,
+            Font = new Font("Segoe UI", 18f, FontStyle.Bold),
+            ForeColor = TextLight,
+            AutoSize = false,
+            TextAlign = ContentAlignment.BottomCenter,
+            Dock = DockStyle.Top,
+            Height = 220,
         };
-        tray.DoubleClick += delegate { if (!exiting && open.Enabled) OpenWindow(); };
-        startup = Task.Run((Action)terminal.Start);
-        timer = new System.Windows.Forms.Timer { Interval = 250 };
-        timer.Tick += OnTick;
-        timer.Start();
+        splashStatus = new Label {
+            Text = "Starting chart engine...",
+            Font = new Font("Segoe UI", 10f, FontStyle.Regular),
+            ForeColor = TextMuted,
+            AutoSize = false,
+            TextAlign = ContentAlignment.TopCenter,
+            Dock = DockStyle.Fill,
+            Padding = new Padding(0, 12, 0, 0),
+        };
+        splash.Controls.Add(splashStatus);
+        splash.Controls.Add(titleLbl);
+        Controls.Add(splash);
+
+        focusTimer = new System.Windows.Forms.Timer { Interval = 250 };
+        focusTimer.Tick += OnFocusTick;
+        focusTimer.Start();
+
+        HandleCreated += delegate { NativeMethods.EnableDarkTitleBar(Handle); };
+        Shown += OnWindowShown;
+        FormClosing += OnWindowClosing;
     }
 
-    private void RequestExit()
+    private void OnFocusTick(object sender, EventArgs e)
     {
-        if (exiting || disposed) return;
-        exiting = true;
-        try { timer.Stop(); } catch { }
-        try { tray.Visible = false; } catch { }
-        ExitThread();
-    }
-
-    private void OnTick(object sender, EventArgs args)
-    {
-        if (exiting || disposed) return;
-        if (!startup.IsCompleted) return;
-        if (startup.IsFaulted || !terminal.Running)
+        if (closing || disposed) return;
+        try
         {
-            var message = startup.IsFaulted ? startup.Exception.GetBaseException().Message : Program.Title + " stopped unexpectedly.";
-            timer.Stop();
-            MessageBox.Show(message, Program.Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
-            RequestExit();
-            return;
+            if (reopen != null && reopen.WaitOne(0))
+            {
+                if (WindowState == FormWindowState.Minimized)
+                    NativeMethods.ShowWindow(Handle, NativeMethods.SW_RESTORE);
+                Show();
+                Activate();
+                NativeMethods.SetForegroundWindow(Handle);
+            }
         }
-        if (!opened)
-        {
-            opened = true;
-            tray.Text = Program.Title;
-            open.Enabled = true;
-            exit.Enabled = true;
-            OpenWindow();
-        }
-        else if (reopen.WaitOne(0)) OpenWindow();
+        catch { }
     }
 
-    private void OpenWindow()
+    private async void OnWindowShown(object sender, EventArgs e)
     {
-        if (exiting || disposed) return;
-        try { terminal.OpenWindow(); }
+        try
+        {
+            await Task.Run((Action)terminal.Start);
+            if (closing || disposed || IsDisposed) return;
+
+            if (!IsWebView2Available())
+            {
+                var choice = MessageBox.Show(
+                    "Microsoft Edge WebView2 Runtime was not found on this PC.\n\n" +
+                    "Click OK to open " + Program.Title + " in your browser instead, or install WebView2 Runtime for the native window.",
+                    Program.Title,
+                    MessageBoxButtons.OKCancel,
+                    MessageBoxIcon.Information
+                );
+                if (choice == DialogResult.OK)
+                    terminal.OpenFallbackBrowser();
+                Close();
+                return;
+            }
+
+            splashStatus.Text = "Loading workspace...";
+            webView = new WebView2 {
+                Dock = DockStyle.Fill,
+                DefaultBackgroundColor = BgDark,
+                Visible = false,
+            };
+            Controls.Add(webView);
+
+            string userDataDir = Path.Combine(home, "webview2-data");
+            Directory.CreateDirectory(userDataDir);
+            var env = await CoreWebView2Environment.CreateAsync(null, userDataDir, null);
+            if (closing || disposed || IsDisposed) return;
+
+            await webView.EnsureCoreWebView2Async(env);
+            if (closing || disposed || IsDisposed) return;
+
+            var core = webView.CoreWebView2;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.IsZoomControlEnabled = false;
+            core.Settings.AreDefaultContextMenusEnabled = true;
+            core.Settings.AreDevToolsEnabled = true;
+
+            core.NewWindowRequested += OnNewWindowRequested;
+            core.NavigationStarting += OnNavigationStarting;
+            core.DocumentTitleChanged += delegate
+            {
+                try
+                {
+                    string docTitle = core.DocumentTitle;
+                    if (!String.IsNullOrWhiteSpace(docTitle))
+                    {
+                        Text = docTitle.IndexOf(Program.Title, StringComparison.OrdinalIgnoreCase) >= 0
+                            ? docTitle
+                            : docTitle + " — " + Program.Title;
+                    }
+                }
+                catch { }
+            };
+            core.NavigationCompleted += delegate
+            {
+                if (closing || disposed || IsDisposed) return;
+                if (webView != null && !webView.Visible)
+                {
+                    webView.Visible = true;
+                    webView.BringToFront();
+                    splash.Visible = false;
+                }
+            };
+
+            webView.Source = new Uri(terminal.Url);
+        }
         catch (Exception error)
         {
+            if (closing || disposed || IsDisposed) return;
             MessageBox.Show(error.Message, Program.Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            Close();
         }
+    }
+
+    private void OnNewWindowRequested(object sender, CoreWebView2NewWindowRequestedEventArgs e)
+    {
+        if (e == null || String.IsNullOrWhiteSpace(e.Uri)) return;
+        e.Handled = true;
+        OpenExternalUrl(e.Uri);
+    }
+
+    private void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e)
+    {
+        if (e == null || String.IsNullOrWhiteSpace(e.Uri)) return;
+        Uri uri;
+        if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out uri)) return;
+        bool isLocal = (uri.Scheme == "http" || uri.Scheme == "https") &&
+            (uri.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+             uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase));
+        if (!isLocal && (uri.Scheme == "http" || uri.Scheme == "https"))
+        {
+            e.Cancel = true;
+            OpenExternalUrl(e.Uri);
+        }
+    }
+
+    private static void OpenExternalUrl(string url)
+    {
+        try
+        {
+            Uri uri;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out uri)) return;
+            if (uri.Scheme != "http" && uri.Scheme != "https") return;
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    private static bool IsWebView2Available()
+    {
+        try
+        {
+            string ver = CoreWebView2Environment.GetAvailableBrowserVersionString();
+            return !String.IsNullOrWhiteSpace(ver);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private string WindowStatePath
+    {
+        get { return Path.Combine(home, "window-state.txt"); }
+    }
+
+    private void RestoreWindowBounds()
+    {
+        try
+        {
+            if (!File.Exists(WindowStatePath)) return;
+            string[] parts = File.ReadAllText(WindowStatePath).Trim().Split(',');
+            if (parts.Length < 5) return;
+            int x = Int32.Parse(parts[0]);
+            int y = Int32.Parse(parts[1]);
+            int w = Math.Max(900, Int32.Parse(parts[2]));
+            int h = Math.Max(560, Int32.Parse(parts[3]));
+            bool max = parts[4] == "1";
+            var rect = new Rectangle(x, y, w, h);
+            bool visible = Screen.AllScreens.Any(s => s.WorkingArea.IntersectsWith(rect));
+            if (visible)
+            {
+                StartPosition = FormStartPosition.Manual;
+                Bounds = rect;
+            }
+            if (max) WindowState = FormWindowState.Maximized;
+        }
+        catch { }
+    }
+
+    private void SaveWindowBounds()
+    {
+        try
+        {
+            Directory.CreateDirectory(home);
+            Rectangle r = WindowState == FormWindowState.Normal ? Bounds : base.RestoreBounds;
+            if (r.Width < 300 || r.Height < 200) return;
+            string line = String.Format("{0},{1},{2},{3},{4}",
+                r.X, r.Y, r.Width, r.Height, WindowState == FormWindowState.Maximized ? "1" : "0");
+            File.WriteAllText(WindowStatePath, line);
+        }
+        catch { }
+    }
+
+    private void OnWindowClosing(object sender, FormClosingEventArgs e)
+    {
+        closing = true;
+        SaveWindowBounds();
+        try { if (focusTimer != null) focusTimer.Stop(); } catch { }
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposed) return;
         disposed = true;
-        exiting = true;
+        closing = true;
         if (disposing)
         {
-            try { if (timer != null) { timer.Stop(); timer.Dispose(); } } catch { }
-            try
-            {
-                if (tray != null)
-                {
-                    tray.Visible = false;
-                    tray.ContextMenuStrip = null;
-                    tray.Dispose();
-                }
-            }
-            catch { }
-            try { if (menu != null) menu.Dispose(); } catch { }
-            try { if (trayIcon != null && trayIcon != SystemIcons.Application) trayIcon.Dispose(); } catch { }
+            try { if (focusTimer != null) { focusTimer.Stop(); focusTimer.Dispose(); } } catch { }
+            try { if (webView != null) webView.Dispose(); } catch { }
+            try { if (splash != null) splash.Dispose(); } catch { }
+            try { if (appIcon != null) appIcon.Dispose(); } catch { }
             try { if (terminal != null) terminal.Dispose(); } catch { }
         }
         base.Dispose(disposing);
@@ -194,7 +423,7 @@ internal sealed class Terminal : IDisposable
 
     internal bool Running { get { return server != null && !server.HasExited && port > 0; } }
 
-    private string Url { get { return "http://127.0.0.1:" + port; } }
+    internal string Url { get { return "http://127.0.0.1:" + port; } }
 
     internal void Start()
     {
@@ -244,30 +473,22 @@ internal sealed class Terminal : IDisposable
         var timeout = Stopwatch.StartNew();
         while (!ready.Wait(200) && !server.HasExited && timeout.Elapsed < TimeSpan.FromSeconds(30)) { }
         if (!Running)
-            throw new InvalidOperationException("Meno Charts could not start. " + (startupError ?? "Try reopening the app."));
+            throw new InvalidOperationException(Program.Title + " could not start. " + (startupError ?? "Try reopening the app."));
     }
 
     private static void SeedIndicators(string destination, string defaults)
     {
         if (Directory.Exists(destination)) return;
         Directory.CreateDirectory(destination);
+        if (!Directory.Exists(defaults)) return;
         foreach (string file in Directory.GetFiles(defaults, "*.js"))
             File.Copy(file, Path.Combine(destination, Path.GetFileName(file)));
     }
 
-    internal void OpenWindow()
+    internal void OpenFallbackBrowser()
     {
-        string[] folders = {
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        };
-        var edge = folders.Select(folder => Path.Combine(folder, "Microsoft", "Edge", "Application", "msedge.exe")).FirstOrDefault(File.Exists);
-        if (edge == null)
-            throw new FileNotFoundException("Microsoft Edge is needed to open the Meno Charts window.");
-        var profile = Path.Combine(home, "window-profile");
-        var arguments = "--no-first-run --user-data-dir=\"" + profile + "\" --app=\"" + Url + "\"";
-        using (Process.Start(new ProcessStartInfo(edge, arguments) { UseShellExecute = false })) { }
+        try { Process.Start(new ProcessStartInfo(Url) { UseShellExecute = true }); }
+        catch { }
     }
 
     internal void Check()

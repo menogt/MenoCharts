@@ -92,6 +92,15 @@ Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md)!
 
 ---
 
+## Code Signing Policy
+
+Official Windows release installers built by GitHub Actions (`.github/workflows/release.yml`) are configured for free open-source code signing through **SignPath.io**, using a certificate by the **SignPath Foundation** (see [docs/CODE-SIGNING-SIGNPATH.md](docs/CODE-SIGNING-SIGNPATH.md)).
+
+- **Team & Approvers:** Releases are built automatically on GitHub-hosted `windows-latest` runners from tagged commits on `main` and reviewed/approved by repository maintainer **Menaka (`@menogt`)**.
+- **Privacy Policy:** Meno Charts runs locally on your machine and does not transmit telemetry, analytics, drawings, watchlists, or broker credentials to Meno Pixels or any third party. Network traffic goes strictly to the market-data providers or local MetaTrader 5 bridge you choose to enable.
+
+---
+
 ## License & Attributions
 
 - **Meno Charts** is open-source under the **[MIT License](LICENSE)** — Copyright &copy; 2026 **Menaka / Meno Pixels** (`https://menopixels.studio`), derived from open-source MIT foundations (Copyright &copy; 2026 Lewis Jackson).
