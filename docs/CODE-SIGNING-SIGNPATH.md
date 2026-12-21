@@ -1,6 +1,6 @@
 # Free Windows Code Signing with SignPath Foundation
 
-**Meno Charts** is MIT-licensed open-source software, which qualifies for **free EV Windows code signing** through the [SignPath Foundation](https://signpath.org/open-source) to remove Windows Defender SmartScreen warnings ("Windows protected your PC").
+**Meno Charts** is MIT-licensed open-source software, which qualifies for **free EV Windows code signing** through the [SignPath Foundation](https://signpath.org/apply) to remove Windows Defender SmartScreen warnings ("Windows protected your PC").
 
 A SignPath-ready GitHub Actions workflow is already configured at [`.github/workflows/release.yml`](../.github/workflows/release.yml).
 
@@ -19,7 +19,7 @@ Before applying, make sure your public GitHub repository meets SignPath Foundati
 
 ## Step 2: Apply to SignPath Foundation
 
-1. Visit **<https://signpath.org/open-source>** and submit the OSS application form for `https://github.com/menogt/MenoCharts`.
+1. Visit **<https://signpath.org/apply>** and submit the OSS application form for `https://github.com/menogt/MenoCharts`.
 2. Fill in:
    - **Project name:** `Meno Charts`
    - **License:** `MIT`
