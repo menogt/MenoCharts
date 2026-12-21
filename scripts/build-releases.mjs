@@ -109,7 +109,7 @@ function generateLauncherCs({ appTitle, dataFolder, mutexName, version, defaultP
     .replace(/\[assembly: AssemblyTitle\(".*?"\)\]/, `[assembly: AssemblyTitle(${JSON.stringify(appTitle)})]`)
     .replace(/\[assembly: AssemblyProduct\(".*?"\)\]/, `[assembly: AssemblyProduct(${JSON.stringify(appTitle)})]`)
     .replace(/\[assembly: AssemblyCompany\(".*?"\)\]/, `[assembly: AssemblyCompany("Meno Pixels")]`)
-    .replace(/\[assembly: AssemblyVersion\(".*?"\)\]/, `[assembly: AssemblyVersion("${version}.0")]`)
+    .replace(/\[assembly: AssemblyVersion\(".*?"\)\]/, `[assembly: AssemblyVersion("${version}.0")]\n[assembly: AssemblyFileVersion("${version}.0")]`)
     .replace(/internal const string Title = ".*?";/, `internal const string Title = ${JSON.stringify(appTitle)};`)
     .replace(/"Meno Charts"\);/, `${JSON.stringify(dataFolder)});`)
     .replace(/Local\\\\MenoChartsDesktop-Check/, `Local\\\\${mutexName}-Check`)
@@ -118,24 +118,55 @@ function generateLauncherCs({ appTitle, dataFolder, mutexName, version, defaultP
     .replace(/start\.EnvironmentVariables\["PORT"\] = "3777";/, `start.EnvironmentVariables["PORT"] = ${JSON.stringify(String(defaultPort))};`);
 }
 
-function generateInstallerCs({ appTitle, installFolder, exeName, version }) {
+function generateInstallerCs({ appTitle, installFolder, dataFolder, uninstallKey, defaultPort, exeName, version }) {
   return `using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.IO.Compression;
+using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 [assembly: AssemblyTitle(${JSON.stringify(appTitle + " Setup")})]
 [assembly: AssemblyProduct(${JSON.stringify(appTitle)})]
 [assembly: AssemblyCompany("Meno Pixels")]
 [assembly: AssemblyVersion("${version}.0")]
+[assembly: AssemblyFileVersion("${version}.0")]
 
 internal static class SetupProgram
 {
+    private const string NewVersion = ${JSON.stringify(version)};
+    private const string AppTitle = ${JSON.stringify(appTitle)};
+    private const string DataFolder = ${JSON.stringify(dataFolder)};
+    private const string UninstallKey = ${JSON.stringify(uninstallKey)};
+    private const int DefaultPort = ${Number(defaultPort) || 3777};
+
+    [DllImport("shell32.dll")]
+    private static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+
+    internal static string ReadInstalledVersion(string targetDir)
+    {
+        try
+        {
+            string vf = Path.Combine(targetDir, "version.txt");
+            if (File.Exists(vf)) return File.ReadAllText(vf).Trim();
+            string pkg = Path.Combine(targetDir, "app", "package.json");
+            if (File.Exists(pkg))
+            {
+                string txt = File.ReadAllText(pkg);
+                var m = System.Text.RegularExpressions.Regex.Match(txt, @"""version""\\s*:\\s*""([^""]+)""");
+                if (m.Success) return m.Groups[1].Value;
+            }
+        }
+        catch { }
+        return null;
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -163,18 +194,30 @@ internal static class SetupProgram
 
     internal static void InstallTo(string targetDir, Action<string> report)
     {
-        if (report != null) report("Stopping any running instances...");
+        if (report != null) report("Stopping running instances of " + AppTitle + "...");
+        ShutdownRunningServer(DefaultPort);
         KillByExeName(${JSON.stringify(path.basename(exeName, ".exe"))});
+        KillNodeInsideDir(targetDir);
+        Thread.Sleep(350);
 
         string tmpZip = Path.Combine(Path.GetTempPath(), "meno-setup-" + Guid.NewGuid().ToString("N") + ".zip");
         try
         {
-            if (report != null) report("Unpacking release files...");
+            if (report != null) report("Unpacking v" + NewVersion + " files...");
             using (Stream res = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
             {
                 if (res == null) throw new InvalidOperationException("Embedded installer payload missing.");
                 using (FileStream fs = File.Create(tmpZip)) res.CopyTo(fs);
             }
+
+            // Remove old app/ folder so renamed/removed source files never linger on upgrades.
+            // User data lives separately in %LOCALAPPDATA%\\<DataFolder>\\data and is never touched.
+            string oldAppDir = Path.Combine(targetDir, "app");
+            if (Directory.Exists(oldAppDir))
+            {
+                try { Directory.Delete(oldAppDir, true); } catch { }
+            }
+
             Directory.CreateDirectory(targetDir);
             using (ZipArchive arc = ZipFile.OpenRead(tmpZip))
             {
@@ -189,17 +232,37 @@ internal static class SetupProgram
                 }
             }
 
-            if (report != null) report("Creating Start Menu & Desktop shortcuts...");
+            File.WriteAllText(Path.Combine(targetDir, "version.txt"), NewVersion + Environment.NewLine);
+            ClearWindowIconCache();
+
+            if (report != null) report("Updating shortcuts, version registry & icon cache...");
             string exePath = Path.Combine(targetDir, ${JSON.stringify(exeName)});
             string startMenu = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), ${JSON.stringify(appTitle + ".lnk")});
             string desktop = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), ${JSON.stringify(appTitle + ".lnk")});
             CreateShortcut(startMenu, exePath, targetDir);
             CreateShortcut(desktop, exePath, targetDir);
+            RegisterUninstallEntry(targetDir, exePath, startMenu, desktop);
+            try { SHChangeNotify(0x08000000u, 0x0000u, IntPtr.Zero, IntPtr.Zero); } catch { }
         }
         finally
         {
             try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
         }
+    }
+
+    private static void ShutdownRunningServer(int port)
+    {
+        try
+        {
+            var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/shutdown");
+            req.Method = "POST";
+            req.Headers["x-qt"] = "1";
+            req.ContentLength = 0;
+            req.Proxy = null;
+            req.Timeout = 1000;
+            using (req.GetResponse()) { }
+        }
+        catch { }
     }
 
     private static void KillByExeName(string name)
@@ -208,7 +271,83 @@ internal static class SetupProgram
         {
             foreach (var p in Process.GetProcessesByName(name))
             {
-                try { if (!p.HasExited) { p.Kill(); p.WaitForExit(1500); } } catch { }
+                try { if (!p.HasExited) { p.Kill(); p.WaitForExit(2000); } } catch { }
+            }
+        }
+        catch { }
+    }
+
+    private static void KillNodeInsideDir(string targetDir)
+    {
+        try
+        {
+            string normDir = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            foreach (var p in Process.GetProcessesByName("node"))
+            {
+                try
+                {
+                    string exe = p.MainModule != null ? p.MainModule.FileName : null;
+                    if (!String.IsNullOrEmpty(exe) && exe.StartsWith(normDir, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!p.HasExited) { p.Kill(); p.WaitForExit(2000); }
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+    }
+
+    private static void ClearWindowIconCache()
+    {
+        try
+        {
+            string profileDefault = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                DataFolder,
+                "window-profile",
+                "Default"
+            );
+            if (!Directory.Exists(profileDefault)) return;
+            foreach (string f in new[] { "Favicons", "Favicons-journal" })
+            {
+                string fp = Path.Combine(profileDefault, f);
+                try { if (File.Exists(fp)) File.Delete(fp); } catch { }
+            }
+            foreach (string d in new[] { "Cache", "Code Cache" })
+            {
+                string dp = Path.Combine(profileDefault, d);
+                try { if (Directory.Exists(dp)) Directory.Delete(dp, true); } catch { }
+            }
+        }
+        catch { }
+    }
+
+    private static void RegisterUninstallEntry(string targetDir, string exePath, string startMenu, string desktop)
+    {
+        try
+        {
+            string uninstPath = Path.Combine(targetDir, "uninstall.cmd");
+            string script = "@echo off\\r\\n" +
+                "taskkill /F /IM \\"" + Path.GetFileName(exePath) + "\\" >nul 2>&1\\r\\n" +
+                "del /F /Q \\"" + startMenu + "\\" >nul 2>&1\\r\\n" +
+                "del /F /Q \\"" + desktop + "\\" >nul 2>&1\\r\\n" +
+                "reg delete \\"HKCU\\\\Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\" + UninstallKey + "\\" /f >nul 2>&1\\r\\n" +
+                "start /b \\"\\" cmd /c \\"timeout /t 1 /nobreak >nul & rmdir /s /q \\\\\\"" + targetDir + "\\\\\\"\\"\\r\\n";
+            File.WriteAllText(uninstPath, script);
+
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + UninstallKey))
+            {
+                if (key == null) return;
+                key.SetValue("DisplayName", AppTitle);
+                key.SetValue("DisplayVersion", NewVersion);
+                key.SetValue("Publisher", "Meno Pixels");
+                key.SetValue("DisplayIcon", exePath + ",0");
+                key.SetValue("InstallLocation", targetDir);
+                key.SetValue("URLInfoAbout", "https://menopixels.studio");
+                key.SetValue("UninstallString", "cmd.exe /c \\"" + uninstPath + "\\"");
+                key.SetValue("NoModify", 1, RegistryValueKind.DWord);
+                key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
             }
         }
         catch { }
@@ -244,9 +383,12 @@ internal sealed class SetupForm : Form
     internal SetupForm(string targetDir)
     {
         this.targetDir = targetDir;
+        string existingVer = SetupProgram.ReadInstalledVersion(targetDir);
+        bool isUpgrade = !String.IsNullOrEmpty(existingVer);
+
         Text = ${JSON.stringify(appTitle + " v" + version + " Setup")};
-        Width = 460;
-        Height = 230;
+        Width = 470;
+        Height = 235;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -265,30 +407,32 @@ internal sealed class SetupForm : Form
             Font = new Font("Segoe UI", 9),
             ForeColor = Color.FromArgb(156, 163, 175),
             AutoSize = false,
-            Size = new Size(405, 34),
+            Size = new Size(415, 34),
             Location = new Point(22, 52),
         };
         statusLabel = new Label {
-            Text = "Ready to install. MIT Open Source · by Meno Pixels (menopixels.studio)",
+            Text = isUpgrade
+                ? ("Existing v" + existingVer + " found — upgrading cleanly to v${version} (your drawings & data stay safe).")
+                : "Ready to install. MIT Open Source · by Meno Pixels (menopixels.studio)",
             Font = new Font("Segoe UI", 9),
             AutoSize = false,
-            Size = new Size(405, 22),
-            Location = new Point(22, 92),
+            Size = new Size(415, 30),
+            Location = new Point(22, 88),
         };
         bar = new ProgressBar {
             Style = ProgressBarStyle.Marquee,
             Visible = false,
-            Size = new Size(400, 18),
-            Location = new Point(22, 120),
+            Size = new Size(410, 18),
+            Location = new Point(22, 124),
         };
         installBtn = new Button {
-            Text = "Install & Launch",
+            Text = isUpgrade ? "Upgrade & Launch" : "Install & Launch",
             BackColor = Color.FromArgb(41, 98, 255),
             ForeColor = Color.White,
             FlatStyle = FlatStyle.Flat,
             Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-            Size = new Size(140, 32),
-            Location = new Point(282, 148),
+            Size = new Size(150, 32),
+            Location = new Point(282, 152),
         };
         installBtn.FlatAppearance.BorderSize = 0;
         closeBtn = new Button {
@@ -297,7 +441,7 @@ internal sealed class SetupForm : Form
             ForeColor = Color.White,
             FlatStyle = FlatStyle.Flat,
             Size = new Size(88, 32),
-            Location = new Point(186, 148),
+            Location = new Point(186, 152),
         };
         closeBtn.Click += delegate { Close(); };
         installBtn.Click += async delegate { await RunInstall(); };
@@ -399,7 +543,15 @@ function buildDesktopEdition({
   zipDir(desktopDir, portableZip);
 
   const setupExe = path.join(DIST, `MenoCharts-${slug}-Setup-${VERSION}-x64.exe`);
-  const installerCs = generateInstallerCs({ appTitle, installFolder, exeName, version: VERSION });
+  const installerCs = generateInstallerCs({
+    appTitle,
+    installFolder,
+    dataFolder,
+    uninstallKey: mutexName,
+    defaultPort,
+    exeName,
+    version: VERSION,
+  });
   compileCsharp(installerCs, setupExe, {
     refs: ["Microsoft.CSharp.dll", "System.Drawing.dll", "System.Windows.Forms.dll", "System.IO.Compression.dll", "System.IO.Compression.FileSystem.dll"],
     resourceZip: portableZip,
