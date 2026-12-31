@@ -1,5 +1,6 @@
 // Zero-dependency sliding-window per-IP rate limiter for Web Edition.
 
+import net from "node:net";
 import { isWebMode } from "./web-security.js";
 
 const COMPUTE_PATHS = new Set([
@@ -10,14 +11,39 @@ const COMPUTE_PATHS = new Set([
   "/api/v1/backtest/portfolio",
 ]);
 
+// "203.0.113.7", "203.0.113.7:51234", "[2001:db8::1]:443", "::ffff:203.0.113.7" -> the plain address, or "".
+function parseIp(raw) {
+  let s = String(raw || "").trim().replace(/^"|"$/g, "");
+  const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(s);
+  if (bracketed) s = bracketed[1];
+  else if (/^\d+\.\d+\.\d+\.\d+:\d+$/.test(s)) s = s.slice(0, s.lastIndexOf(":"));
+  s = s.replace(/^::ffff:(?=\d+\.)/i, "").replace(/%.*$/, "");
+  return net.isIP(s) ? s.toLowerCase() : "";
+}
+
+// One visitor usually has a whole IPv6 /64 to pick addresses from, so that is what gets counted.
+function limitKey(ip) {
+  if (net.isIP(ip) !== 6) return ip;
+  const [head, tail] = ip.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right];
+  return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":") + "::/64";
+}
+
+// Who is asking, as far as it can be trusted. A visitor can send any X-Forwarded-For they like; proxies
+// add the address they saw to its end. So only the last entries, the ones our own proxies added, count:
+//   TRUST_PROXY=1            one proxy in front (Nginx, Caddy, a tunnel): the last entry
+//   TRUST_PROXY=2            two in front (say Cloudflare, then Nginx): the one before it, and so on
+//   CLIENT_IP_HEADER=name    with TRUST_PROXY: a header the proxy always sets itself, like cf-connecting-ip
 export function clientIp(req) {
-  if (process.env.TRUST_PROXY === "1") {
-    const fwd = String(req.headers?.["x-forwarded-for"] || "")
-      .split(",")[0]
-      ?.trim();
-    if (fwd) return fwd;
-  }
-  return req.socket?.remoteAddress || "local";
+  const socket = parseIp(req.socket?.remoteAddress) || "local";
+  const hops = Math.floor(Number(process.env.TRUST_PROXY));
+  if (!(hops >= 1)) return limitKey(socket);
+  const header = String(process.env.CLIENT_IP_HEADER || "").trim().toLowerCase();
+  if (header) return limitKey(parseIp(req.headers?.[header]) || socket);
+  const chain = String(req.headers?.["x-forwarded-for"] || "").split(",").map((s) => s.trim()).filter(Boolean);
+  return limitKey(parseIp(chain.at(-hops)) || socket);
 }
 
 export function bucketFor(method, pathname) {

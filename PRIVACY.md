@@ -1,6 +1,6 @@
 # Privacy Policy — Meno Charts
 
-**Effective Date:** December 21, 2026  
+**Effective Date:** December 31, 2026  
 **Maintainer:** Menaka / Meno Pixels (`https://menopixels.studio`)  
 **Repository:** `https://github.com/menogt/MenoCharts`
 
@@ -22,9 +22,13 @@ You can delete all locally stored data at any time by removing `%LOCALAPPDATA%\M
 ## 3. External Network Connections
 
 Meno Charts only initiates outbound network requests to:
-- Public or user-configured **market-data APIs** (such as Binance, Yahoo Finance, Deriv, Nasdaq, Alpaca, Polygon, or OANDA) strictly to fetch quotes and candlestick data you request.
+- **Public market-data services**, to fetch the quotes, candles, order books, symbol lists and market statistics you look at: Binance (`binance.com`, `binance.vision`, `binance.us`), Bybit, BloFin, Coinbase, Kraken, CoinGecko, Yahoo Finance, Nasdaq, Deriv, and Biquote.
+- **Market-data accounts you set up yourself**: Alpaca, Polygon/Massive, or OANDA. Your key is sent only to the service it belongs to.
+- **News and economic-calendar feeds**: Cointelegraph, Decrypt, Nasdaq, Yahoo Finance, and Forex Factory (`faireconomy.media`).
 - **User-configured alert webhooks** (only if you explicitly add a webhook URL to a price alert).
 - **Localhost (`127.0.0.1`)** for communication between the embedded desktop window, the local Meno Engine backend, and the optional local MetaTrader 5 bridge.
+
+These services see your IP address and which symbols are requested, as with any website you visit. Fonts, scripts and images are part of the app and are not loaded from other sites.
 
 External links you explicitly click (such as GitHub, YouTube, or `menopixels.studio`) open in your system's default web browser.
 

@@ -14,6 +14,12 @@ Per the Lightweight Charts notice guidelines, attribution and the clickable link
 https://www.tradingview.com/ are displayed in Meno Charts' "About & Open Source Licenses"
 modal and in this NOTICE file.
 
+Bundled Fonts:
+Instrument Sans, Copyright 2022 The Instrument Sans Project Authors
+(https://github.com/Instrument/instrument-sans), and Fragment Mono, Copyright 2022 The
+Fragment-Mono Project Authors (https://github.com/weiweihuanghuang/fragment-mono), both under the
+SIL Open Font License 1.1 (public/fonts/INSTRUMENT-SANS-OFL.txt, public/fonts/FRAGMENT-MONO-OFL.txt).
+
 Meno Charts is an independent open-source project by Meno Pixels and is not affiliated with,
 endorsed by, or connected to TradingView, Inc.
 

@@ -42,6 +42,7 @@ import {
   securityHeaders,
 } from "./engine/web-security.js";
 import { RateLimiter } from "./engine/rate-limit.js";
+import { compress, compressFile, encodingFor, isCompressible } from "./engine/compress.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, "public");
@@ -64,6 +65,7 @@ const MIME = {
   ".webp": "image/webp",
   ".ico": "image/x-icon",
   ".txt": "text/plain; charset=utf-8",
+  ".woff2": "font/woff2",
 };
 
 // ---------- helpers ----------
@@ -90,13 +92,27 @@ function indexCspHash() {
 
 function send(res, status, body, headers = {}) {
   const isStr = typeof body === "string" || Buffer.isBuffer(body);
-  res.writeHead(status, {
+  const all = {
     ...securityHeaders(indexCspHash()),
     "Content-Type": isStr ? "text/plain; charset=utf-8" : "application/json",
     "Cache-Control": "no-store",
     ...headers,
-  });
-  res.end(isStr ? body : JSON.stringify(body));
+  };
+  const bytes = Buffer.isBuffer(body) ? body : Buffer.from(isStr ? body : JSON.stringify(body) ?? "");
+  const encoding = all["Content-Encoding"] ? "" : encodingFor(res.req, all["Content-Type"], bytes.length);
+  if (isCompressible(all["Content-Type"])) all.Vary = "Accept-Encoding";
+  const plain = () => {
+    if (res.headersSent || res.destroyed) return;
+    res.writeHead(status, all);
+    res.end(bytes);
+  };
+  if (!encoding) return plain();
+  // Candles are asked for all the time and are different each time: compress them fast rather than small.
+  compress(bytes, encoding, 4).then((out) => {
+    if (res.headersSent || res.destroyed) return;
+    res.writeHead(status, { ...all, "Content-Encoding": encoding });
+    res.end(out);
+  }).catch(plain);
 }
 
 async function readBody(req, limit = 2e6) {
@@ -183,7 +199,7 @@ function serveStatic(req, res, baseDir, rel) {
   fs.stat(file, (err, st) => {
     if (err || !st.isFile()) return send(res, 404, "Not found");
     const etag = `W/"${st.size.toString(16)}-${Math.trunc(st.mtimeMs).toString(16)}"`;
-    const cacheControl = rel.startsWith("vendor/")
+    const cacheControl = rel.startsWith("vendor/") || rel.startsWith("fonts/")
       ? "public, max-age=86400"
       : "no-cache";
     const headers = {
@@ -192,13 +208,24 @@ function serveStatic(req, res, baseDir, rel) {
       "Cache-Control": cacheControl,
       ETag: etag,
     };
+    const type = headers["Content-Type"], encoding = encodingFor(req, type, st.size);
+    if (isCompressible(type)) headers.Vary = "Accept-Encoding";
     if (req.headers["if-none-match"] === etag) {
       res.writeHead(304, headers);
       return res.end();
     }
-    res.writeHead(200, headers);
-    if (req.method === "HEAD") return res.end();
-    fs.createReadStream(file).pipe(res);
+    const plain = () => {
+      if (res.headersSent || res.destroyed) return;
+      res.writeHead(200, headers);
+      if (req.method === "HEAD") return res.end();
+      fs.createReadStream(file).pipe(res);
+    };
+    if (!encoding) return plain();
+    compressFile(file, etag, encoding, () => fs.promises.readFile(file)).then((out) => {
+      if (res.headersSent || res.destroyed) return;
+      res.writeHead(200, { ...headers, "Content-Encoding": encoding, "Content-Length": out.length });
+      res.end(req.method === "HEAD" ? undefined : out);
+    }).catch(plain);
   });
 }
 
