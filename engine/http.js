@@ -14,7 +14,8 @@ import {
 import * as registry from "./registry.js";
 import { getOrderbook } from "./orderbook.js";
 import { optimizeStrategy, portfolioBacktest } from "./quant-api.js";
-import { ingestBridgeBars, ingestBridgeTick, listBridgeSymbols } from "./mt5-bridge.js";
+import { ingestBridgeBars, ingestBridgeTick, listBridgeSymbols, mt5RouteKey } from "./mt5-bridge.js";
+import { getClock, publicSnapshot, toBroker } from "./mt5-clock.js";
 import { isPublicDemo } from "./demo-guard.js";
 import { editionInfo, isLimitedTest, isLoopbackSocket, isWebMode, limitedLimits, sanitizeStateForEdition } from "./web-security.js";
 import { timingSafeEqual } from "node:crypto";
@@ -22,6 +23,7 @@ import { timingSafeEqual } from "node:crypto";
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
 function routeKeyFor(sym, tf, providerOverride, extended = false) {
+  if (sym.exchange === "MT5") return mt5RouteKey(sym.id, tf);
   let route = "auto";
   if (providerOverride !== undefined && providerOverride !== "") {
     if (!canChooseSpotMetalFeed(sym.id) || !ROUTES.spotMetals.includes(providerOverride)) {
@@ -271,13 +273,13 @@ export function createV1Handler({ db, stateDb, wsServer, streamHub, bridgeContro
 
     if (pathname === "/api/v1/bridge/bars" && req.method === "POST") {
       checkBridgeAuth();
-      send(res, 201, ingestBridgeBars(db, await readBody(req, 25e6), streamHub));
+      send(res, 201, ingestBridgeBars(db, await readBody(req, 25e6), streamHub, stateDb));
       return true;
     }
 
     if (pathname === "/api/v1/bridge/tick" && req.method === "POST") {
       checkBridgeAuth();
-      send(res, 200, ingestBridgeTick(db, wsServer, await readBody(req, 32e3), streamHub));
+      send(res, 200, ingestBridgeTick(db, wsServer, await readBody(req, 32e3), streamHub, stateDb));
       return true;
     }
 
@@ -344,9 +346,12 @@ export function createV1Handler({ db, stateDb, wsServer, streamHub, bridgeContro
       if (before !== null || after !== null) {
         const sym = await providers.resolve(q.symbol);
         const routeKey = routeKeyFor(sym, tf, q.provider, extended);
-        let saved = db.savedHistory(routeKey, limit, { before, after });
+        // MT5 bars are stored in broker time, while the request is in UTC like everything else.
+        const clock = sym.exchange === "MT5" ? getClock(db, db.savedHistory(routeKey, 1)?.feed.venue) : null;
+        const stored = (utc) => (utc === null ? null : toBroker(utc, tf, clock));
+        let saved = publicSnapshot(db, db.savedHistory(routeKey, limit, { before: stored(before), after: stored(after) }));
         let fetchedUpstream = false;
-        if (fetchOlder && before !== null && after === null && saved && saved.candles.length < limit) {
+        if (fetchOlder && before !== null && after === null && saved && saved.candles.length < limit && sym.exchange !== "MT5") {
           const oldest = saved.candles.length ? saved.candles[0].time : before;
           const needed = limit - saved.candles.length;
           try {

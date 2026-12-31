@@ -41,6 +41,7 @@ export const instrumentLabels = {
 export function datasetKey(feed) {
   const parts = [feed.type, feed.instrument, feed.venue, feed.id, feed.tf, feed.components ?? null];
   if (feed.extended) parts.push("eth");
+  if (feed.clock) parts.push(feed.clock); // MT5: how broker time was converted to UTC
   return JSON.stringify(parts);
 }
 

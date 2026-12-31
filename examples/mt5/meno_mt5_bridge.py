@@ -11,12 +11,17 @@ Requirements:
 Usage:
     python examples/mt5/meno_mt5_bridge.py --symbols XAUUSD,EURUSD --url http://127.0.0.1:3777
 Then open MT5:XAUUSD or MT5:EURUSD inside Meno Charts.
+
+You can leave it running. History is sent again whenever Meno Charts was closed or MetaTrader lost its
+connection, so gaps fill themselves. Times are sent as MetaTrader reports them, in the broker's time
+zone; Meno Charts works out the difference from UTC from the live ticks.
 """
 
 import argparse
 import json
 import sys
 import time
+import urllib.error
 import urllib.request
 
 try:
@@ -34,6 +39,12 @@ TF_MAP = {
     "4h": mt5.TIMEFRAME_H4,
     "1D": mt5.TIMEFRAME_D1,
 }
+TOPUP_BARS = 3  # sent each minute: the bars that just closed, and the current one
+RETRY_SECONDS = 5
+
+
+class Unreachable(Exception):
+    """Meno Charts did not answer. Whatever happens until it does is missing there."""
 
 
 def post_json(url, payload, token=""):
@@ -46,43 +57,74 @@ def post_json(url, payload, token=""):
         headers=headers,
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=10) as res:
-        return json.loads(res.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=10) as res:
+            return json.loads(res.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        # An answer, but not the one we want: a bad symbol or token. Trying again won't help.
+        raise RuntimeError(f"HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:200]}") from exc
+    except OSError as exc:
+        raise Unreachable(str(exc)) from exc
+
+
+def push_bars(base_url, symbol, tf, count, broker, token=""):
+    """Send the latest bars of one timeframe. Returns how many MetaTrader had."""
+    rates = mt5.copy_rates_from_pos(symbol, TF_MAP[tf], 0, count)
+    if rates is None or len(rates) == 0:
+        return 0
+    bars = [
+        {
+            "time": int(r["time"]),
+            "open": float(r["open"]),
+            "high": float(r["high"]),
+            "low": float(r["low"]),
+            "close": float(r["close"]),
+            "volume": int(r["tick_volume"]),
+        }
+        for r in rates
+    ]
+    post_json(
+        f"{base_url}/api/v1/bridge/bars",
+        {"symbol": symbol, "tf": tf, "bars": bars, "broker": broker},
+        token=token,
+    )
+    return len(bars)
 
 
 def push_history(base_url, symbol, tfs, count, broker, token=""):
     for tf in tfs:
-        mt5_tf = TF_MAP.get(tf)
-        if not mt5_tf:
+        try:
+            sent = push_bars(base_url, symbol, tf, count, broker, token=token)
+        except RuntimeError as exc:
+            print(f"[warn] Meno Charts refused {symbol} ({tf}): {exc}", file=sys.stderr, flush=True)
             continue
-        rates = mt5.copy_rates_from_pos(symbol, mt5_tf, 0, count)
-        if rates is None or len(rates) == 0:
+        if sent:
+            print(f"[ok] Pushed {sent} bars -> MT5:{symbol} ({tf})", flush=True)
+        else:
             print(f"[warn] No MT5 rates for {symbol} {tf}", flush=True)
-            continue
-        bars = [
+
+
+def push_tick(base_url, symbol, tfs, tick, broker, token=""):
+    for tf in tfs:
+        post_json(
+            f"{base_url}/api/v1/bridge/tick",
             {
-                "time": int(r["time"]),
-                "open": float(r["open"]),
-                "high": float(r["high"]),
-                "low": float(r["low"]),
-                "close": float(r["close"]),
-                "volume": int(r["tick_volume"]),
-            }
-            for r in rates
-        ]
-        res = post_json(
-            f"{base_url}/api/v1/bridge/bars",
-            {"symbol": symbol, "tf": tf, "bars": bars, "broker": broker},
+                "symbol": symbol,
+                "tf": tf,
+                "bid": float(tick.bid),
+                "ask": float(tick.ask),
+                "time": int(tick.time),
+                "broker": broker,
+            },
             token=token,
         )
-        print(f"[ok] Pushed {res['ingested']} bars -> {res['symbol']} ({tf})", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description="Push local MT5 bars & ticks into Meno Charts.")
     parser.add_argument("--url", default="http://127.0.0.1:3777", help="Local Meno Charts base URL")
     parser.add_argument("--symbols", default="XAUUSD,XAGUSD,EURUSD", help="Comma-separated MT5 symbols")
-    parser.add_argument("--tfs", default="1m,5m,15m,1h,4h,1D", help="Comma-separated timeframes to backfill")
+    parser.add_argument("--tfs", default="1m,5m,15m,1h,4h,1D", help="Comma-separated timeframes to send")
     parser.add_argument("--bars", type=int, default=2000, help="Historical bars per timeframe")
     parser.add_argument("--interval", type=float, default=1.0, help="Live tick poll interval (seconds)")
     parser.add_argument("--token", default="", help="Optional MENO_BRIDGE_TOKEN secret")
@@ -96,40 +138,65 @@ def main():
     broker = getattr(info, "company", None) or "MT5 Local"
     symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
     tfs = [t.strip() for t in args.tfs.split(",") if t.strip()]
+    for tf in [t for t in tfs if t not in TF_MAP]:
+        print(f"[warn] Skipping timeframe {tf}: use {', '.join(TF_MAP)}", file=sys.stderr, flush=True)
+    tfs = [t for t in tfs if t in TF_MAP]
 
-    print(f"Connected to {broker}. Backfilling {symbols}...", flush=True)
+    print(f"Connected to {broker}. Sending {symbols}...", flush=True)
     for sym in symbols:
         mt5.symbol_select(sym, True)
-        push_history(args.url, sym, tfs, args.bars, broker, token=args.token)
 
-    print("Streaming live ticks (Ctrl+C to stop)...", flush=True)
-    last_ts = {}
+    history_due = list(symbols)
+    last_tick = {}
+    last_minute = None
+    connected = True
+    reachable = True
+    warned = set()
     try:
         while True:
-            for sym in symbols:
-                tick = mt5.symbol_info_tick(sym)
-                if not tick or tick.time == last_ts.get(sym):
-                    continue
-                last_ts[sym] = tick.time
-                for tf in ("1m", "5m", "15m", "1h", "4h", "1D"):
-                    if tf not in tfs:
-                        continue
+            try:
+                info = mt5.terminal_info()
+                now_connected = bool(getattr(info, "connected", True))
+                if now_connected and not connected:
+                    print("MetaTrader is connected again. Filling in missed bars...", flush=True)
+                    time.sleep(RETRY_SECONDS)  # they are being downloaded now
+                    history_due = list(symbols)
+                connected = now_connected
+
+                while history_due:
+                    push_history(args.url, history_due[0], tfs, args.bars, broker, token=args.token)
+                    history_due.pop(0)
+                    if not history_due:
+                        print("Streaming live ticks (Ctrl+C to stop)...", flush=True)
+
+                # Candles built from polled ticks can miss a high or low: replace them with the broker's own.
+                minute = int(time.time() // 60)
+                top_up = last_minute is not None and minute != last_minute
+                last_minute = minute
+                for sym in symbols:
                     try:
-                        post_json(
-                            f"{args.url}/api/v1/bridge/tick",
-                            {
-                                "symbol": sym,
-                                "tf": tf,
-                                "bid": float(tick.bid),
-                                "ask": float(tick.ask),
-                                "time": int(tick.time),
-                                "broker": broker,
-                            },
-                            token=args.token,
-                        )
-                    except Exception as exc:
-                        print(f"[warn] Tick push failed for {sym} ({tf}): {exc}", file=sys.stderr, flush=True)
-            time.sleep(args.interval)
+                        if top_up:
+                            for tf in tfs:
+                                push_bars(args.url, sym, tf, TOPUP_BARS, broker, token=args.token)
+                        tick = mt5.symbol_info_tick(sym)
+                        if not tick or tick.bid <= 0 or tick.time_msc == last_tick.get(sym):
+                            continue
+                        push_tick(args.url, sym, tfs, tick, broker, token=args.token)
+                        last_tick[sym] = tick.time_msc
+                    except RuntimeError as exc:
+                        if sym not in warned:
+                            warned.add(sym)
+                            print(f"[warn] Meno Charts refused {sym}: {exc}", file=sys.stderr, flush=True)
+                if not reachable:
+                    reachable = True
+                    print("Connected to Meno Charts again.", flush=True)
+                time.sleep(args.interval)
+            except Unreachable as exc:
+                if reachable:
+                    reachable = False
+                    print(f"[warn] Can't reach Meno Charts at {args.url} ({exc}). Retrying.", file=sys.stderr, flush=True)
+                history_due = list(symbols)
+                time.sleep(RETRY_SECONDS)
     except KeyboardInterrupt:
         print("\nStopped MT5 bridge.", flush=True)
     finally:

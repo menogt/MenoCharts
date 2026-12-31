@@ -36,6 +36,7 @@ export class MarketDb {
     }
     this.db = new DatabaseSync(this.dbPath);
     this.closed = false;
+    this._counts = new Map(); // dataset hash -> stored bars, so live ticks don't count them all again
     this._init();
   }
 
@@ -118,6 +119,7 @@ export class MarketDb {
           close = excluded.close,
           volume = excluded.volume
       `),
+      hasCandle: this.db.prepare("SELECT 1 FROM candles WHERE dataset_hash = ? AND time = ?"),
       countCandlesForDataset: this.db.prepare("SELECT COUNT(*) AS n FROM candles WHERE dataset_hash = ?"),
       pruneOldCandles: this.db.prepare(`
         DELETE FROM candles
@@ -173,6 +175,7 @@ export class MarketDb {
       feedsForSymbolTf: this.db.prepare("SELECT * FROM feeds WHERE symbol = ? AND tf = ? ORDER BY verified_at DESC"),
       feedsForSymbol: this.db.prepare("SELECT * FROM feeds WHERE symbol = ? ORDER BY updated_at DESC"),
       feedsForSymbolById: this.db.prepare("SELECT * FROM feeds WHERE symbol = ? AND feed_id = ? ORDER BY updated_at DESC"),
+      feedsById: this.db.prepare("SELECT * FROM feeds WHERE feed_id = ? ORDER BY symbol ASC, tf ASC"),
       statFeeds: this.db.prepare("SELECT COUNT(*) AS n FROM feeds"),
       statCandles: this.db.prepare("SELECT COUNT(*) AS n FROM candles"),
     };
@@ -218,10 +221,35 @@ export class MarketDb {
 
   _pruneIfNeeded(hash) {
     if (!Number.isFinite(this.maxBarsPerDataset) || this.maxBarsPerDataset <= 0) return;
-    const total = Number(this._stmts.countCandlesForDataset.get(hash)?.n || 0);
+    let total = Number(this._stmts.countCandlesForDataset.get(hash)?.n || 0);
     if (total > this.maxBarsPerDataset) {
       this._stmts.pruneOldCandles.run(hash, hash, total - this.maxBarsPerDataset);
+      total = this.maxBarsPerDataset;
     }
+    this._counts.set(hash, total);
+  }
+
+  // After a single new bar: the stored count only has to be checked when the limit is near. Pruning a
+  // little more than needed then leaves room for the next bars.
+  _pruneAfterInsert(hash) {
+    const max = this.maxBarsPerDataset;
+    if (!Number.isFinite(max) || max <= 0) return;
+    if (!this._counts.has(hash)) return this._pruneIfNeeded(hash);
+    const total = this._counts.get(hash) + 1;
+    this._counts.set(hash, total);
+    if (total <= max) return;
+    const actual = Number(this._stmts.countCandlesForDataset.get(hash)?.n || 0);
+    const keep = max - Math.min(500, Math.floor(max / 100));
+    if (actual > max) this._stmts.pruneOldCandles.run(hash, hash, actual - keep);
+    this._counts.set(hash, actual > max ? keep : actual);
+  }
+
+  getMeta(key) {
+    return this._stmts.getMeta.get(key)?.value ?? null;
+  }
+
+  setMeta(key, value) {
+    this._stmts.setMeta.run(key, String(value));
   }
 
   /**
@@ -345,8 +373,9 @@ export class MarketDb {
           nowMs,
         );
       }
+      const isNew = !this._stmts.hasCandle.get(hash, bar.time);
       this._stmts.upsertCandle.run(hash, bar.time, bar.open, bar.high, bar.low, bar.close, Number(bar.volume) || 0);
-      this._pruneIfNeeded(hash);
+      if (isNew) this._pruneAfterInsert(hash);
     });
     return true;
   }
@@ -381,6 +410,10 @@ export class MarketDb {
     if (!cur || cur.seen_ms <= seenMs) {
       this._stmts.upsertRoute.run(routeKey, hash, seenMs);
     }
+  }
+
+  listFeedsById(feedId) {
+    return this._stmts.feedsById.all(feedId).map((row) => ({ datasetHash: row.dataset_hash, symbol: row.symbol, tf: row.tf, venue: row.venue }));
   }
 
   listSymbolFeeds(symbol, feedId = null) {

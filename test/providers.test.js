@@ -5,7 +5,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-process.env.QT_TIMEOUT_MS = "300";
+const TIMEOUT = 1000; // long enough for a busy computer; only the "drop" case waits for it
+process.env.QT_TIMEOUT_MS = String(TIMEOUT);
 const btc = JSON.parse(
   readFileSync(new URL("./fixtures/btc-1d.json", import.meta.url), "utf8"),
 );
@@ -69,14 +70,14 @@ test("a silently dropped host costs one timeout, then is skipped", async () => {
   const a = await P.getCandles("BINANCE:ETHUSDT", "1D", 50);
   assert.equal(a.provider, "Coinbase");
   assert.ok(
-    Date.now() - t < 1500,
+    Date.now() - t < 3 * TIMEOUT,
     `first fallback took ${Date.now() - t} ms (three hosts should time out together)`,
   );
   t = Date.now();
   calls.length = 0;
   const b = await P.getCandles("BINANCE:SOLUSDT", "1D", 50);
   assert.equal(b.provider, "Coinbase");
-  assert.ok(Date.now() - t < 200, "second chart skips the dead hosts");
+  assert.ok(Date.now() - t < TIMEOUT, "second chart skips the dead hosts");
   assert.ok(
     !calls.some((h) => h.includes("binance")),
     "no new Binance calls while it is marked down",

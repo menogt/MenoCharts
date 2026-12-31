@@ -10,6 +10,7 @@ import { parseTf, bucketStart } from "../public/lib/series.js";
 import { instrumentType } from "../public/lib/feed-identity.js";
 import { datasetHash } from "./db.js";
 import { isLimitedTest, isWebMode } from "./web-security.js";
+import { convertDrawings, getClock, observeTick, publicFeed, refineClock, reportedByBars, reportedByTick, toUtc } from "./mt5-clock.js";
 
 const bad = (message, status = 400) => Object.assign(new Error(message), { status });
 
@@ -49,7 +50,28 @@ export function mt5RouteKey(symbol, tf) {
   return JSON.stringify([full, tf, "auto", null]);
 }
 
-export function ingestBridgeBars(db, { symbol, tf = "1h", bars, broker = "MT5 Local" } = {}, streamHub = null) {
+// More bars than the bridge's regular top-up of just-closed ones: history sent at the start or after a gap.
+const REFILL_BARS = 10;
+
+// Drawings made on MT5 charts before the broker's time zone was known sit on broker time. Each symbol's
+// are moved once, when its candles move. The note that it was done lives with the drawings, so clearing
+// the candle store never moves them again.
+const settled = new WeakMap(); // stateDb -> symbols already looked at
+function settleDrawings(db, stateDb, venue, symbol, { clock, first }) {
+  if (!stateDb || !clock) return;
+  if (!settled.has(stateDb)) settled.set(stateDb, new Set());
+  const done = settled.get(stateDb), full = `MT5:${symbol}`;
+  if (!first && done.has(full)) return;
+  const symbols = first ? db.listFeedsById("mt5-bridge").filter((r) => r.venue === venue).map((r) => r.symbol) : [];
+  for (const s of new Set([full, ...symbols])) {
+    stateDb.moveDrawingsOnce(s, first ? (list) => convertDrawings(list, clock) : null);
+    done.add(s);
+  }
+}
+
+// Bar and tick times are the broker server's, as MetaTrader reports them. `utcOffset` is how many seconds
+// that clock is ahead of UTC right now; without it, the offset is worked out from live ticks.
+export function ingestBridgeBars(db, { symbol, tf = "1h", bars, broker = "MT5 Local", utcOffset } = {}, streamHub = null, stateDb = null) {
   const clean = cleanMt5Symbol(symbol);
   try { parseTf(tf); } catch (e) { throw bad(e.message); }
   if (!Array.isArray(bars) || !bars.length) {
@@ -82,9 +104,13 @@ export function ingestBridgeBars(db, { symbol, tf = "1h", bars, broker = "MT5 Lo
     },
     Math.max(normalized.length, 5000),
   );
+  const known = Number.isFinite(utcOffset) ? reportedByBars(db, venue, utcOffset, normalized.at(-1).time, tf) : null;
+  const refined = tf === "1h" && normalized.length > REFILL_BARS ? refineClock(db, venue) : null;
+  const clock = getClock(db, venue);
+  settleDrawings(db, stateDb, venue, clean, { clock, first: Boolean(known?.first || refined?.first) });
   const latest = saved.candles.at(-1);
   if (latest) {
-    streamHub?.publishBridgeBar?.(clean, tf, feed, latest, { history: true });
+    streamHub?.publishBridgeBar?.(clean, tf, feed, latest, { history: true, reload: normalized.length > REFILL_BARS });
   }
   return {
     ok: true,
@@ -97,7 +123,7 @@ export function ingestBridgeBars(db, { symbol, tf = "1h", bars, broker = "MT5 Lo
   };
 }
 
-export function ingestBridgeTick(db, wsServer, { symbol, tf = "1m", bid, ask, mid, time, broker = "MT5 Local" } = {}, streamHub = null) {
+export function ingestBridgeTick(db, wsServer, { symbol, tf = "1m", bid, ask, mid, time, broker = "MT5 Local", utcOffset } = {}, streamHub = null, stateDb = null) {
   const clean = cleanMt5Symbol(symbol);
   try { parseTf(tf); } catch (e) { throw bad(e.message); }
   const b = Number(bid), a = Number(ask);
@@ -115,9 +141,11 @@ export function ingestBridgeTick(db, wsServer, { symbol, tf = "1m", bid, ask, mi
   const venue = resolveBrokerVenue(db, clean, tf, broker);
   const feed = mt5Feed(clean, tf, venue);
   const hash = datasetHash(feed);
-  const prev = db.readCandles(hash, { limit: 1 }).at(-1);
+  // The bar this tick belongs to, which is not always the last one stored: a late tick must not flatten an
+  // earlier bar to a single price.
+  const prev = db.readCandles(hash, { after: bucket, before: bucket, limit: 1 }).at(-1);
   const bar =
-    prev && prev.time === bucket
+    prev
       ? {
           time: bucket,
           open: prev.open,
@@ -130,6 +158,8 @@ export function ingestBridgeTick(db, wsServer, { symbol, tf = "1m", bid, ask, mi
 
   db.upsertBar(feed, bar);
   db.ensureRoute?.(mt5RouteKey(clean, tf), hash);
+  const zone = (Number.isFinite(utcOffset) && reportedByTick(db, venue, utcOffset, ts)) || observeTick(db, venue, clean, ts);
+  settleDrawings(db, stateDb, venue, clean, zone);
   streamHub?.publishBridgeBar?.(clean, tf, feed, bar, {
     ...(Number.isFinite(b) ? { bid: b } : {}),
     ...(Number.isFinite(a) ? { ask: a } : {}),
@@ -138,8 +168,8 @@ export function ingestBridgeTick(db, wsServer, { symbol, tf = "1m", bid, ask, mi
     type: "bridge-tick",
     symbol: feed.requested,
     tf,
-    feed,
-    bar,
+    feed: publicFeed(feed, zone.clock),
+    bar: { ...bar, time: toUtc(bar.time, tf, zone.clock) },
     ...(Number.isFinite(b) ? { bid: b } : {}),
     ...(Number.isFinite(a) ? { ask: a } : {}),
     serverTime: Math.floor(Date.now() / 1000),

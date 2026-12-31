@@ -21,7 +21,7 @@ import { openDataSources } from "./data-sources.js";
 import { stream } from "./stream.js";
 import { enforceLockedRr } from "../lib/position-math.js";
 import { findNextSessionBar } from "../lib/replay-journal.js";
-import { datasetKey, reconcileFeed, feedStatus, instrumentType, instrumentLabels, formatCandleTime, marketClosed, marketSession, sessionTypeForSymbol, isStockPricePreview, ROUTES, canChooseSpotMetalFeed } from "../lib/feed-identity.js";
+import { datasetKey, reconcileFeed, feedStatus, instrumentType, instrumentLabels, formatCandleTime, marketClosed, marketSession, sessionTypeForSymbol, isStockPricePreview, mergeCandles, ROUTES, canChooseSpotMetalFeed } from "../lib/feed-identity.js";
 import { DEMO_LOCKED, DEMO_LIMITS, MAX_INDICATORS_FULL } from "./edition.js";
 import { mountChartWatermark } from "./brand-ui.js";
 
@@ -1234,7 +1234,7 @@ export class ChartPane {
       ${preview ? `<dt>${esc(preview.venue)} preview</dt><dd>${fmtPrice(preview.price)} · ${esc(formatCandleTime(preview.time, f.zone))}</dd>` : ""}
       <dt>Status</dt><dd>${esc(f.status)}</dd></dl>
       ${pickable ? '<div data-chart-provider><p role="status">Loading spot metals providers…</p></div>' : ""}
-      ${proxy}${(this.notes || []).map((n) => `<p>${esc(n)}</p>`).join("")}
+      ${proxy}${[...(this.notes || []), snapshot?.clockNote].filter(Boolean).map((n) => `<p>${esc(n)}</p>`).join("")}
       ${sessionNote}
       ${pickable || snapshot?.issue === "OANDA_TOKEN_REQUIRED" ? '<button class="btn" type="button" data-feed-settings>Data Sources</button>' : ""}
       ${choices ? `<p>Gold proxies open in a separate chart.</p><div class="feed-actions">${choices}</div>` : ""}`,
@@ -2025,6 +2025,17 @@ export class ChartPane {
       (ev.feed?.id === "mt5-bridge" && this.feedSnapshot.feed.id === "mt5-bridge" &&
         ev.feed.requested === this.feedSnapshot.feed.requested && ev.feed.tf === this.feedSnapshot.feed.tf);
     if (!sameDataset) return;
+    if (ev.feed?.id === "mt5-bridge" && ev.feed.clock !== this.feedSnapshot.feed.clock) {
+      // The broker's time zone has just been worked out, so every candle time changes: load them again.
+      if (this.clockReload !== ev.feed.clock) {
+        this.clockReload = ev.feed.clock;
+        this.app.refreshState?.(); // drawings moved with the candles
+        this.poll(session);
+      }
+      return;
+    }
+    this.clockReload = null;
+    if (ev.reload) this.poll(session, true); // the bridge filled in bars from before this one
     if (ev.bid != null || ev.ask != null) this.updateBidAskLines(ev.bid, ev.ask);
     const bar = ev.bar;
     const last = this.bars.at(-1);
@@ -2059,7 +2070,7 @@ export class ChartPane {
     else this.applyLiveUpdate(isNewBar ? 1 : 0);
   }
 
-  async poll(session) {
+  async poll(session, full = false) {
     if (!this.isCurrentFeed(session)) return;
     clearTimeout(this.liveTimer);
     this.liveTimer = null;
@@ -2067,13 +2078,20 @@ export class ChartPane {
     const last = this.bars.at(-1)?.time;
     const seconds = parseTf(session.tf).seconds;
     const now = Date.now() / 1000, active = this.feedSnapshot?.feed;
-    const want = last && marketClosed(active?.type, now, active?.id) ? 10 :
+    const want = full ? limit : last && marketClosed(active?.type, now, active?.id) ? 10 :
       last ? Math.min(limit, Math.max(10, Math.ceil((now - last) / seconds) + 3)) : limit;
     const read = (count) => api.candles(session.symbol, session.tf, count, { chart: true, provider: session.provider, extended: Boolean(this.app.settings.extendedHours), signal: session.controller.signal });
+    const asked = new Set(this.bars);
     try {
       let result = await read(want);
       if (!this.isCurrentFeed(session)) return;
       const prior = this.feedSnapshot?.feed;
+      if (full && !result.failed && prior && result.feed && datasetKey(prior) === datasetKey(result.feed)) {
+        // Live prices make this chart look newer than the history it asked for. Only the bars that came in
+        // since then really are.
+        const since = this.bars.filter((bar) => !asked.has(bar));
+        result = { ...result, candles: mergeCandles(result.candles, since), verifiedAt: new Date().toISOString() };
+      }
       if (!result.failed && want < limit && prior && result.feed && datasetKey(prior) !== datasetKey(result.feed)) {
         result = await read(limit);
         if (!this.isCurrentFeed(session)) return;

@@ -99,8 +99,12 @@ test("MT5 bridge streams live WebSocket ticks, preserves broker venue, resamples
     try { received.push(JSON.parse(String(ev.data))); } catch {}
   };
 
-  await new Promise((r) => setTimeout(r, 150));
-  const subMsg = received.find((m) => m.type === "subscribed" && m.key === "pane-mt5-5m");
+  const arrives = async (type) => {
+    const find = () => received.find((m) => m.type === type && m.key === "pane-mt5-5m");
+    for (let i = 0; i < 400 && !find(); i++) await new Promise((r) => setTimeout(r, 25));
+    return find();
+  };
+  const subMsg = await arrives("subscribed");
   assert.ok(subMsg, "Should receive subscribed ack");
   assert.equal(subMsg.streamable, true, "MT5 must be streamable over local WebSocket");
   assert.equal(subMsg.feed?.venue, "BrokerZero MT5");
@@ -114,8 +118,7 @@ test("MT5 bridge streams live WebSocket ticks, preserves broker venue, resamples
   });
   assert.equal(tickRes.status, 200);
 
-  await new Promise((r) => setTimeout(r, 150));
-  const barMsg = received.find((m) => m.type === "bar" && m.key === "pane-mt5-5m");
+  const barMsg = await arrives("bar");
   assert.ok(barMsg, "MT5 WebSocket client must receive live bar event");
   assert.equal(barMsg.feed.venue, "BrokerZero MT5", "Tick must reuse existing stored broker venue");
   assert.ok(Math.abs(barMsg.bar.close - 2688.4) < 1e-9);

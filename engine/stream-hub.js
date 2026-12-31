@@ -5,6 +5,7 @@
 import * as providers from "../lib/providers.js";
 import * as feeds from "../lib/feeds.js";
 import { parseTf, bucketStart, nativeBase, resample } from "../public/lib/series.js";
+import { getClock, publicFeed, toUtc } from "./mt5-clock.js";
 import { isLimitedTest } from "./web-security.js";
 import { datasetHash } from "./db.js";
 import {
@@ -199,6 +200,7 @@ class UpstreamChannel {
     this.state = "connecting";
     this._lastPersistMs = 0;
     this._currentBar = null; // used by tick-aggregated streams (Biquote)
+    this._currentFeed = null; // MT5 only: the feed that bar came with
     this._fold = null; // MT5 only: this bar's finished part, rebuilt from stored lower-timeframe bars
     this._connect();
   }
@@ -219,7 +221,7 @@ class UpstreamChannel {
       sub.client.sendJson({
         type: "bar",
         key: sub.key,
-        feed: sub.feed,
+        feed: this._currentFeed || sub.feed,
         bar: this._currentBar,
         serverTime: Math.floor(Date.now() / 1000),
       });
@@ -242,6 +244,7 @@ class UpstreamChannel {
   pushExternalBar(bar, extra = {}) {
     if (!bar || !Number.isFinite(bar.time) || !Number.isFinite(bar.close)) return;
     this._currentBar = bar;
+    this._currentFeed = extra.feed || null;
     const serverTime = Math.floor(Date.now() / 1000);
     for (const sub of this.subscribers) {
       sub.client.sendJson({
@@ -252,6 +255,7 @@ class UpstreamChannel {
         ...(extra.bid != null ? { bid: extra.bid } : {}),
         ...(extra.ask != null ? { ask: extra.ask } : {}),
         closed: Boolean(extra.closed),
+        ...(extra.reload ? { reload: true } : {}),
         serverTime,
       });
     }
@@ -627,12 +631,19 @@ export class StreamHub {
     }
   }
 
+  // `feed` and `bar` are in broker time, as stored. Candles are built in broker time, so 4h and daily bars
+  // start when the broker's do, and converted to UTC as they go out.
   publishBridgeBar(cleanSymbol, tf, feed, bar, extra = {}) {
     if (!cleanSymbol || !bar || !Number.isFinite(bar.time) || !Number.isFinite(bar.close)) return;
+    const clock = getClock(this.db, feed?.venue);
+    const publish = (ch, chTf, chBar) => ch.pushExternalBar(
+      { ...chBar, time: toUtc(chBar.time, chTf, clock) },
+      { ...extra, feed: publicFeed({ ...feed, tf: chTf }, clock) },
+    );
     const exactKey = `mt5:${cleanSymbol}:${tf}`;
     const exact = this.channels.get(exactKey);
     if (exact && !exact.closed) {
-      exact.pushExternalBar(bar, { ...extra, feed });
+      publish(exact, tf, bar);
     }
     let srcSec = 0;
     try { srcSec = parseTf(tf).seconds; } catch { return; }
@@ -647,10 +658,7 @@ export class StreamHub {
       const stored = this.db?.listSymbolFeeds?.(`MT5:${cleanSymbol}`, "mt5-bridge") || [];
       if (stored.some((r) => r.tf === targetTf)) continue;
       const folded = this._foldBridgeBar(ch, tf, srcSec, feed, bar, extra.history);
-      if (folded) ch.pushExternalBar(folded, {
-        ...extra,
-        feed: { ...feed, tf: targetTf },
-      });
+      if (folded) publish(ch, targetTf, folded);
     }
   }
 

@@ -192,6 +192,32 @@ export class StateDb {
     return { ok: true };
   }
 
+  /**
+   * Run `convert` over every saved drawing of one symbol, in the open workspace and the saved ones, at most
+   * once per symbol ever. With no `convert`, only record that this symbol needs nothing.
+   */
+  moveDrawingsOnce(symbol, convert) {
+    const key = `mt5_drawings_utc:${symbol}`;
+    if (this._stmts.getMeta.get(key)) return false;
+    const read = (name) => {
+      try { return JSON.parse(this._stmts.getStateKey.get(name)?.value_json ?? "null"); } catch { return null; }
+    };
+    this._inTransaction(() => {
+      if (convert) {
+        const now = Date.now(), drawings = read("drawings"), workspaces = read("workspaces");
+        if (drawings?.[symbol]?.length) {
+          drawings[symbol] = convert(drawings[symbol]);
+          this._stmts.upsertState.run("drawings", JSON.stringify(drawings), now);
+        }
+        const saved = Array.isArray(workspaces) ? workspaces.filter((w) => w?.snapshot?.drawings?.[symbol]?.length) : [];
+        for (const w of saved) w.snapshot.drawings[symbol] = convert(w.snapshot.drawings[symbol]);
+        if (saved.length) this._stmts.upsertState.run("workspaces", JSON.stringify(workspaces), now);
+      }
+      this._stmts.setMeta.run(key, "1");
+    });
+    return Boolean(convert);
+  }
+
   listTemplates() {
     return this._stmts.listTemplates.all().map((row) => ({
       id: row.id,
