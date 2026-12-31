@@ -10,7 +10,7 @@ import { parseTf, bucketStart } from "../public/lib/series.js";
 import { instrumentType } from "../public/lib/feed-identity.js";
 import { datasetHash } from "./db.js";
 import { isLimitedTest, isWebMode } from "./web-security.js";
-import { getClock, moveDrawings, moveTimes, observeTick, publicFeed, refineClock, reportedByBars, reportedByTick, toUtc } from "./mt5-clock.js";
+import { getClock, markRefill, moveDrawings, moveTimes, observeTick, publicFeed, refineClock, reportedByBars, reportedByTick, toUtc } from "./mt5-clock.js";
 
 const bad = (message, status = 400) => Object.assign(new Error(message), { status });
 
@@ -119,6 +119,7 @@ export function ingestBridgeBars(db, { symbol, tf = "1h", bars, broker = "MT5 Lo
     },
     1,
   );
+  if (refill) markRefill(db, feed.requested);
   const known = Number.isFinite(utcOffset) ? reportedByBars(db, venue, utcOffset, normalized.at(-1).time, tf) : null;
   const refined = tf === "1h" && refill ? refineClock(db, venue, hash) : null;
   settleTimes(db, user, venue, clean, { clock: getClock(db, venue), changed: known?.changed || refined?.changed, first: known?.first });

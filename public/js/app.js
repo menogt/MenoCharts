@@ -1532,6 +1532,8 @@ export class App {
     if (this.demoMode || this.limitedTest || typeof EventSource === "undefined") return;
     const es = new EventSource("/api/events");
     es.addEventListener("state", () => this.refreshState());
+    let opened = false; // after a lost connection, something may have changed without us hearing of it
+    es.addEventListener("open", () => { if (opened) this.refreshState(); opened = true; });
     es.addEventListener("alert", (m) => {
       const e = JSON.parse(m.data);
       this.toastAlert("Alert", e.text, 12000);

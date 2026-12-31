@@ -85,6 +85,21 @@ test("an indicator's saved start time follows its MT5 candles, and nothing else"
   assert.deepEqual(see(mt5("120us")), [0, 0], "set on a chart that was always in UTC");
 });
 
+test("a chart that subscribes after an MT5 bridge filled in older bars loads them, once", () => {
+  const chart = Object.create(ChartPane.prototype), session = {}, polls = [];
+  Object.assign(chart, { isCurrentFeed: () => true, poll: (s, full) => polls.push(full) });
+  const subscribed = (history) => { polls.length = 0; chart.onStreamEvent(session, { type: "subscribed", streamable: true, history }); return [...polls]; };
+  chart.feedSnapshot = { feed: { id: "mt5-bridge" }, history: 5 };
+  assert.deepEqual(subscribed(5), []);
+  assert.deepEqual(subscribed(undefined), [], "nothing was sent since the server started");
+  assert.deepEqual(subscribed(6), [true]);
+  chart.feedSnapshot = { feed: { id: "mt5-bridge" } };
+  assert.deepEqual(subscribed(6), [true]);
+  chart.feedSnapshot = { feed: { id: "binance" } };
+  assert.deepEqual(subscribed(6), []);
+  assert.equal(chart.streamLive, true);
+});
+
 test("the chart holds its snapshot through a failure, reloads a full replacement, and ignores late polls", async () => {
   const now = Math.floor(Date.now() / 60000) * 60;
   const chart = Object.create(ChartPane.prototype);

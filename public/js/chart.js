@@ -1989,6 +1989,7 @@ export class ChartPane {
     if (!this.isCurrentFeed(session)) return;
     if (ev.type === "subscribed") {
       this.streamLive = Boolean(ev.streamable);
+      if (this.missedHistory(ev.history)) this.poll(session, true);
       return;
     }
     if (ev.type === "status") {
@@ -2072,6 +2073,11 @@ export class ChartPane {
     else this.applyLiveUpdate(isNewBar ? 1 : 0);
   }
 
+  // Whether an MT5 bridge has sent older bars since this chart read its own.
+  missedHistory(mark) {
+    return Boolean(mark && this.feedSnapshot?.feed?.id === "mt5-bridge" && mark !== this.feedSnapshot.history);
+  }
+
   async poll(session, full = false) {
     if (!this.isCurrentFeed(session)) return;
     clearTimeout(this.liveTimer);
@@ -2088,6 +2094,11 @@ export class ChartPane {
       let result = await read(want);
       if (!this.isCurrentFeed(session)) return;
       const prior = this.feedSnapshot?.feed;
+      if (want < limit && !result.failed && this.missedHistory(result.history)) {
+        full = true;
+        result = await read(limit);
+        if (!this.isCurrentFeed(session)) return;
+      }
       if (full && !result.failed && prior && result.feed && datasetKey(prior) === datasetKey(result.feed)) {
         // Live prices make this chart look newer than the history it asked for. Only the bars that came in
         // since then really are.

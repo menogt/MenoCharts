@@ -5,7 +5,7 @@
 import * as providers from "../lib/providers.js";
 import * as feeds from "../lib/feeds.js";
 import { parseTf, bucketStart, nativeBase, resample } from "../public/lib/series.js";
-import { getClock, publicFeed, toUtc } from "./mt5-clock.js";
+import { getClock, publicFeed, refillMark, toUtc } from "./mt5-clock.js";
 import { isLimitedTest } from "./web-security.js";
 import { datasetHash } from "./db.js";
 import {
@@ -623,6 +623,7 @@ export class StreamHub {
         streamable: true,
         feed: spec.feed,
         session,
+        ...(spec.kind === "mt5" && this.db ? { history: refillMark(this.db, spec.feed.requested) } : {}),
       });
       channel.add(sub);
       if (spec.kind === "mt5") {

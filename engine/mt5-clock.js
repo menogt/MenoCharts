@@ -32,10 +32,11 @@ export function describeClock(clock) {
 
 // ---------- what is known about each broker ----------
 
-// db -> { clocks: Map(venue -> clock), pending: Map(venue|symbol -> first tick), opens: Map(dataset -> times) }
+// db -> { clocks: Map(venue -> clock), pending: Map(venue|symbol -> first tick), opens: Map(dataset -> times),
+//         refills: Map(symbol -> mark) }
 const memory = new WeakMap();
 function known(db) {
-  if (!memory.has(db)) memory.set(db, { clocks: new Map(), pending: new Map(), opens: new Map() });
+  if (!memory.has(db)) memory.set(db, { clocks: new Map(), pending: new Map(), opens: new Map(), refills: new Map() });
   return memory.get(db);
 }
 
@@ -191,12 +192,21 @@ export function publicFeed(feed, clock) {
   return tag ? { ...feed, clock: tag } : feed;
 }
 
+// A mark that changes whenever a bridge sends history again. Charts compare it, so one that missed the news
+// while it was connecting still notices that older bars were filled in.
+export const refillMark = (db, symbol) => known(db).refills.get(symbol);
+export function markRefill(db, symbol) {
+  const { refills } = known(db);
+  refills.set(symbol, Math.max(Date.now(), (refills.get(symbol) || 0) + 1));
+}
+
 export function publicSnapshot(db, snapshot) {
   if (snapshot?.feed?.id !== "mt5-bridge") return snapshot;
-  const { feed } = snapshot, clock = getClock(db, feed.venue);
-  if (!clock) return snapshot;
+  const { feed } = snapshot, clock = getClock(db, feed.venue), history = refillMark(db, feed.requested);
+  if (!clock) return { ...snapshot, history };
   return {
     ...snapshot,
+    history,
     feed: publicFeed(feed, clock),
     candles: snapshot.candles.map((b) => ({ ...b, time: toUtc(b.time, feed.tf, clock) })),
     clockNote: `Your broker's clock is ${describeClock(clock)}. Candle times are converted from it.`,

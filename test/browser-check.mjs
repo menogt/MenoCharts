@@ -162,6 +162,17 @@ ok("a gap in the history shows as one", (await missing()) === 1);
 await sendBars("1m", history(60, 1200), { utcOffset: OFFSET });
 ms = await until(async () => (await missing()) === 0);
 ok("resent history fills the gap in an open chart", ms >= 0, `${ms} ms`);
+await sendBars("5m", history(300, 1200, 300));
+await sendBars("5m", history(300, 3));
+await setTf(b, "5m");
+const missing5 = () => b.run("app.active.bars.filter((x,i,all)=>i&&x.time-all[i-1].time>300).length");
+await b.run("app.active.onStreamEvent = () => {}, 1"); // as if its connection was just being set up
+const before5 = await missing5();
+await sendBars("5m", history(300, 1200));
+await sleep(500);
+const during5 = await missing5();
+await b.run("(delete app.active.onStreamEvent, app.active.poll(app.active.feedSession))"); // the regular refresh
+ok("also when the chart missed the news of it", before5 === 1 && during5 === 1 && (await missing5()) === 0, `${before5}, ${during5}, ${await missing5()}`);
 await setTf(b, "1h");
 
 // ---------- two windows ----------
