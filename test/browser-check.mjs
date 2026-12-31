@@ -77,6 +77,7 @@ const tick = async (mid, extra) => {
 await sendBars("1m", history(60, 1200, 400)); // the last 400 minutes are missing
 await sendBars("1h", history(3600, 1200));
 await sendBars("1D", history(86400, 300));
+await api("POST", "/api/v1/bridge/bars", { symbol: "EURUSD", tf: "1h", broker: "Other", bars: history(3600, 300) });
 await api("PATCH", "/api/v1/state", { ops: [{ path: ["panes"], value: [{ symbol: SYMBOL, tf: "1h", type: "candles", indicators: [], compare: [] }] }] });
 
 // ---------- the browser ----------
@@ -131,11 +132,17 @@ const anchor = () => a.run("app.active.drawings.items.find(d=>d.id==='t1').point
 const drawnAt = await anchor();
 ok("until its clock is known, broker time is shown as it is", (await a.last())[0] === hour() + OFFSET);
 await until(() => b.items().then((x) => x === "t1"));
+const c0 = await open(); // shows another chart while the clock is learned
+await c0.run("app.setSymbol('MT5:EURUSD')");
+await until(() => c0.run("app.active.feedSnapshot?.feed?.requested==='MT5:EURUSD'"));
 await tick(2555.5, { utcOffset: OFFSET });
 let ms = await until(async () => (await Promise.all([a.last(), b.last()])).every((x) => x[0] === hour() && Math.abs(x[4] - 2555.5) < 0.01));
 ok("open charts move to the right time once the clock is known", ms >= 0, `${ms} ms, last candle ${new Date((await a.last())[0] * 1000).toISOString()}`);
 ms = await until(async () => (await anchor()) === drawnAt - OFFSET);
 ok("their drawings move along", ms >= 0, `${ms} ms`);
+ms = await until(async () => (await c0.run(`app.state.drawings['${SYMBOL}'][0].points[0].time`)) === drawnAt - OFFSET);
+ok("also in a window that shows another chart", ms >= 0, `${ms} ms`);
+await c0.close();
 ok("the feed details name the clock", /UTC\+3/.test(await a.run("app.active.feedSnapshot.clockNote || ''")));
 
 // ---------- live prices ----------

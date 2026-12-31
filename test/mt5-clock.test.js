@@ -13,7 +13,7 @@ const { MarketDb } = await import("../engine/db.js");
 const { StateDb } = await import("../engine/state-db.js");
 const { StreamHub } = await import("../engine/stream-hub.js");
 const { ingestBridgeBars, ingestBridgeTick } = await import("../engine/mt5-bridge.js");
-const { convertDrawings, describeClock, getClock, inferClock, isSummer, observeTick, offsetAt, publicSnapshot, toBroker, toUtc } = await import("../engine/mt5-clock.js");
+const { describeClock, getClock, inferClock, insideOf, isSummer, moveDrawings, observeTick, offsetAt, publicSnapshot, toBroker, toUtc } = await import("../engine/mt5-clock.js");
 const { datasetKey } = await import("../public/lib/feed-identity.js");
 
 const H = 3600, DAY = 24 * H;
@@ -179,6 +179,10 @@ test("the API answers in UTC, reads ranges in UTC, and moves old drawings once",
   const trend = { id: "a", type: "trend", points: [{ time: hour + off - 5 * H, price: 1 }, { time: hour + off - H, price: 2 }] };
   const daily = { id: "d", type: "hline", points: [{ time: day - 3 * DAY, price: 1 }] };
   await call("PATCH", "/api/v1/state", { ops: [{ path: ["drawings", "MT5:BTCUSD.X"], value: [trend, daily] }] }).catch(() => call("PUT", "/api/v1/state", { drawings: { "MT5:BTCUSD.X": [trend, daily] } }));
+  const line = { line: { t1: trend.points[0].time, p1: 1, t2: trend.points[1].time, p2: 2, extend: "right" } };
+  for (const symbol of ["MT5:BTCUSD.X", "BINANCE:BTCUSDT"]) await call("POST", "/api/alerts", { symbol, tf: "1h", conditions: [{ left: "close", op: ">", right: line }] });
+  const events = [], stream = await fetch(base + "/api/events");
+  (async () => { try { for await (const part of stream.body) events.push(Buffer.from(part).toString()); } catch { /* the server closed */ } })();
   const candles = async (q) => (await call("GET", `/api/candles?symbol=MT5:BTCUSD.X&${q}`));
   assert.equal((await candles("tf=1h&limit=50")).candles.at(-1).time, hour + off, "unknown clock: as sent");
 
@@ -199,6 +203,11 @@ test("the API answers in UTC, reads ranges in UTC, and moves old drawings once",
   const moved = await drawings();
   assert.deepEqual(moved.find((d) => d.id === "a").points.map((p) => p.time), trend.points.map((p) => p.time - off));
   assert.deepEqual(moved.find((d) => d.id === "d").points, daily.points, "drawings on daily dates stay");
+  const lines = Object.fromEntries((await call("GET", "/api/alerts")).map((a) => [a.symbol, [a.right.line.t1, a.conditions[0].right.line.t1, a.conditions[0].right.line.t2]]));
+  assert.deepEqual(lines["MT5:BTCUSD.X"], [line.line.t1 - off, line.line.t1 - off, line.line.t2 - off], "alerts on drawn lines move too");
+  assert.deepEqual(lines["BINANCE:BTCUSDT"], [line.line.t1, line.line.t1, line.line.t2]);
+  for (let i = 0; i < 100 && !events.join("").includes("event: state"); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(events.join("").includes("event: state"), "open windows are told");
   await send("1h", h1, { utcOffset: off });
   await call("POST", "/api/v1/bridge/tick", { symbol: "BTCUSD.X", tf: "1h", broker: "API", mid: 300, time: now + off, utcOffset: off });
   assert.deepEqual(await drawings(), moved, "and are never moved again");
@@ -210,14 +219,74 @@ test("drawings move once per symbol, in saved workspaces too, even after the can
   clockAt(t, WINTER);
   const d = [{ id: "x", points: [{ time: WINTER + 2 * H, price: 1 }] }];
   state.patchState({ drawings: { "MT5:XAUUSD": d, "MT5:NEW": d }, workspaces: [{ id: "w", name: "W", snapshot: { drawings: { "MT5:XAUUSD": d } } }] });
-  const learn = (db) => ingestBridgeTick(db, null, { symbol: "XAUUSD", tf: "1m", broker: "B", mid: 100, time: WINTER + 2 * H, utcOffset: 2 * H }, null, state);
+  const learn = (db) => ingestBridgeTick(db, null, { symbol: "XAUUSD", tf: "1m", broker: "B", mid: 100, time: WINTER + 2 * H, utcOffset: 2 * H }, null, { stateDb: state });
   learn(market(t));
   learn(market(t));
   const s = state.getState();
   assert.equal(s.drawings["MT5:XAUUSD"][0].points[0].time, WINTER);
   assert.equal(s.workspaces[0].snapshot.drawings["MT5:XAUUSD"][0].points[0].time, WINTER);
   assert.equal(s.drawings["MT5:NEW"][0].points[0].time, WINTER + 2 * H, "symbols without MT5 bars are left alone");
-  assert.deepEqual(convertDrawings([{ id: "odd" }, null, { points: [{ price: 1 }] }], NEW_YORK_CLOSE), [{ id: "odd" }, null, { points: [{ price: 1 }] }]);
+  assert.deepEqual(moveDrawings([{ id: "odd" }, null, { points: [{ price: 1 }] }], null, NEW_YORK_CLOSE), [{ id: "odd" }, null, { points: [{ price: 1 }] }]);
+});
+
+test("drawings follow when a broker's clock turns out to be another one", (t) => {
+  const state = new StateDb({ dbPath: ":memory:" }), db = market(t);
+  t.after(() => state.close());
+  const told = [], user = { stateDb: state, changed: () => told.push(1) };
+  const candle = at("2026-01-14T10:00:00Z") + 3 * H; // 13:00 on the broker's clock, which is always UTC+3
+  state.patchState({ drawings: { "MT5:XAUUSD": [{ id: "x", points: [{ time: candle, price: 1 }] }] } });
+  const seen = (now, broker = "B") => {
+    clockAt(t, now);
+    ingestBridgeTick(db, null, { symbol: "XAUUSD", tf: "1m", broker, mid: 100, time: now + 3 * H, utcOffset: 3 * H }, null, user);
+    mock.timers.reset();
+    return [state.getState().drawings["MT5:XAUUSD"][0].points[0].time, toUtc(candle, "1h", getClock(db, broker))];
+  };
+  const july = seen(SUMMER);
+  assert.deepEqual(getClock(db, "B"), NEW_YORK_CLOSE, "UTC+3 in July is usually a UTC+2 broker");
+  assert.equal(july[0], july[1], "the drawing is on its candle");
+  const december = seen(WINTER);
+  assert.deepEqual(getClock(db, "B"), { base: 3 * H, dst: "none" });
+  assert.equal(december[1], at("2026-01-14T10:00:00Z"));
+  assert.equal(december[0], december[1], "and still is after the correction");
+  assert.equal(told.length, 2, "open windows are told each time");
+  assert.equal(seen(WINTER + 60, "Another")[0], december[0], "another broker's candles are in UTC too: nothing to move");
+  assert.equal(told.length, 2);
+});
+
+test("a server that changes its clock some hours early or late keeps its summer time rule", (t) => {
+  const db = market(t), tick = (iso, offset) => {
+    clockAt(t, at(iso));
+    ingestBridgeTick(db, null, { symbol: "BTCUSD", tf: "1m", broker: "B", mid: 100, time: at(iso) + offset, utcOffset: offset });
+    mock.timers.reset();
+    return getClock(db, "B");
+  };
+  for (const [iso, offset] of [["2026-03-06T12:00:00Z", 2], ["2026-03-08T00:00:30Z", 3], ["2026-03-08T06:59:00Z", 3], ["2026-03-08T07:01:00Z", 3], ["2026-03-20T00:00:00Z", 3], ["2026-11-01T00:00:30Z", 2], ["2026-11-01T20:00:00Z", 3], ["2026-11-03T00:00:00Z", 2]])
+    assert.deepEqual(tick(iso, offset * H), NEW_YORK_CLOSE, iso);
+  assert.deepEqual(tick("2026-11-10T00:00:00Z", 3 * H), { base: 3 * H, dst: "none" }, "a week later it means something");
+});
+
+test("shorter bars are found inside the broker's day they belong to", () => {
+  const feed = { id: "mt5-bridge", tf: "5m", clock: "120us" }, shown = [];
+  for (let t = at("2026-03-04T00:00:00Z"); t < at("2026-03-13T00:00:00Z"); t += 300) shown.push({ time: t, open: t, high: t, low: t, close: t });
+  const stored = shown.map((b) => ({ ...b, time: toBroker(b.time, "5m", NEW_YORK_CLOSE) }));
+  for (const outer of ["1D", "1W"]) assert.deepEqual(insideOf(outer, shown, feed).map((b) => b.time), stored.map((b) => b.time), outer);
+  assert.equal(insideOf("4h", shown, feed), shown, "4h bars are in UTC as well");
+  assert.equal(insideOf("1D", shown, { ...feed, clock: undefined }), shown);
+  assert.equal(insideOf("1D", shown, { ...feed, tf: "1D" }), shown);
+});
+
+test("topping up the latest bars doesn't read or count the whole history", (t) => {
+  clockAt(t, WINTER);
+  const db = market(t), all = Array.from({ length: 2000 }, (_, i) => bar(WINTER + 2 * H - (1999 - i) * 60, i));
+  const send = (bars) => ingestBridgeBars(db, { symbol: "XAUUSD", tf: "1m", broker: "B", bars, utcOffset: 2 * H });
+  assert.equal(send(all).stored, 2000);
+  const read = db.readCandles.bind(db), count = db._stmts.countCandlesForDataset;
+  let most = 0, counts = 0;
+  db.readCandles = (hash, options) => { most = Math.max(most, options.limit); return read(hash, options); };
+  db._stmts.countCandlesForDataset = { get: (h) => { counts++; return count.get(h); } };
+  const next = [bar(all.at(-1).time, 5), bar(all.at(-1).time + 60, 6)], r = send(next);
+  assert.deepEqual([r.stored, r.latestTime, most, counts], [2001, next[1].time, 1, 0]);
+  assert.deepEqual(read(db.listFeedsById("mt5-bridge")[0].datasetHash, { limit: 2 }), next);
 });
 
 test("stored MT5 bars stay in broker time", (t) => {

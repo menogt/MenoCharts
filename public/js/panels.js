@@ -23,6 +23,7 @@ import {
 } from "../lib/backtest.js";
 import { parseTf } from "../lib/series.js";
 import { datasetKey, isStockPricePreview } from "../lib/feed-identity.js";
+import { insideOf } from "../lib/broker-clock.js";
 import {
   createReplaySession,
   openReplayPosition,
@@ -973,7 +974,7 @@ export function initPanels(app) {
           if (isStockPricePreview(r.feed)) throw new Error("The bar magnifier needs full candles at the lower interval.");
           if (activeFeed?.type === "spot-metal" && r.feed && datasetKey({ ...activeFeed, tf: m.tf }) !== datasetKey(r.feed))
             throw new Error("The lower interval came from a different provider than the chart.");
-          subBars = r.candles.filter((c) => c.time >= bars[0].time && c.time < bars.at(-1).time + sec);
+          subBars = insideOf(p.cfg.tf, r.candles, r.feed).filter((c) => c.time >= bars[0].time && c.time < bars.at(-1).time + sec);
         }
       }
       const r = backtest(bars, strat, { subBars });

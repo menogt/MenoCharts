@@ -244,6 +244,15 @@ export class MarketDb {
     this._counts.set(hash, actual > max ? keep : actual);
   }
 
+  hasFeed(hash) {
+    return Boolean(this._stmts.getFeed.get(hash));
+  }
+
+  countCandles(hash) {
+    if (!this._counts.has(hash)) this._counts.set(hash, Number(this._stmts.countCandlesForDataset.get(hash)?.n || 0));
+    return this._counts.get(hash);
+  }
+
   getMeta(key) {
     return this._stmts.getMeta.get(key)?.value ?? null;
   }

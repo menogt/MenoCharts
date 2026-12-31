@@ -9,48 +9,15 @@
 // the week at the same New York time.
 
 import { parseTf } from "../public/lib/series.js";
+import { RULES, clockTag, isSummer, moveTimes, offsetAt, toUtc } from "../public/lib/broker-clock.js";
+
+export * from "../public/lib/broker-clock.js";
 
 const HOUR = 3600, DAY = 86_400, WEEK = 7 * DAY;
 const MAX_OFFSET = 14 * HOUR;
+const SWITCH_SLACK = 36 * HOUR;
 const TICK_SLACK = 120; // seconds a live tick may be old, plus a PC clock that is slightly off
-const RULES = ["none", "us", "eu"];
 const metaKey = (venue) => `mt5_clock:${venue}`;
-
-// The nth Sunday of a month (0-11) at 00:00 UTC, or the last one with nth = -1.
-function sunday(year, month, nth) {
-  if (nth < 0) {
-    const last = new Date(Date.UTC(year, month + 1, 0));
-    return last.getTime() / 1000 - last.getUTCDay() * DAY;
-  }
-  const first = new Date(Date.UTC(year, month, 1));
-  return first.getTime() / 1000 + (((7 - first.getUTCDay()) % 7) + (nth - 1) * 7) * DAY;
-}
-
-const summerCache = new Map();
-export function isSummer(rule, utc) {
-  if (rule !== "us" && rule !== "eu") return false;
-  const year = new Date(utc * 1000).getUTCFullYear(), key = rule + year;
-  if (!summerCache.has(key)) summerCache.set(key, rule === "us"
-    ? [sunday(year, 2, 2) + 7 * HOUR, sunday(year, 10, 1) + 6 * HOUR]
-    : [sunday(year, 2, -1) + HOUR, sunday(year, 9, -1) + HOUR]);
-  const [from, to] = summerCache.get(key);
-  return utc >= from && utc < to;
-}
-
-export const offsetAt = (clock, utc) => clock.base + (isSummer(clock.dst, utc) ? HOUR : 0);
-
-// Daily and longer bars are labelled with the broker's trading day, like every other daily feed here.
-const keepsDate = (tf) => parseTf(tf).seconds >= DAY;
-
-export function toUtc(time, tf, clock) {
-  if (!clock || keepsDate(tf)) return time;
-  const summer = time - clock.base - HOUR;
-  return isSummer(clock.dst, summer) ? summer : time - clock.base;
-}
-
-export function toBroker(utc, tf, clock) {
-  return !clock || keepsDate(tf) ? utc : utc + offsetAt(clock, utc);
-}
 
 function hours(seconds) {
   const m = Math.round(Math.abs(seconds) / 60);
@@ -142,7 +109,8 @@ export function setOffset(db, venue, offset, nowSec = Date.now() / 1000) {
   const prev = getClock(db, venue);
   offset = Math.round(Number(offset) / 900) * 900;
   if (!venue || !db?.setMeta || !Number.isFinite(offset) || Math.abs(offset) > MAX_OFFSET) return { clock: prev, changed: false, first: false };
-  if (prev && offsetAt(prev, nowSec) === offset) return { clock: prev, changed: false, first: false };
+  // A server may change its clock some hours before or after the rule says, while the market is closed.
+  if (prev && [0, -SWITCH_SLACK, SWITCH_SLACK].some((s) => offsetAt(prev, nowSec + s) === offset)) return { clock: prev, changed: false, first: false };
   return store(db, venue, prev, inferClock(offset, nowSec, weeklyOpens(db, venue)));
 }
 
@@ -215,7 +183,8 @@ export function observeTick(db, venue, symbol, tickSec, nowSec = Date.now() / 10
 export function publicFeed(feed, clock) {
   // The clock is part of the feed's identity for charts: when it changes, they load their bars again
   // instead of mixing old and new times.
-  return clock && (clock.base || clock.dst !== "none") ? { ...feed, clock: `${clock.base / 60}${clock.dst}` } : feed;
+  const tag = clockTag(clock);
+  return tag ? { ...feed, clock: tag } : feed;
 }
 
 export function publicSnapshot(db, snapshot) {
@@ -230,11 +199,11 @@ export function publicSnapshot(db, snapshot) {
   };
 }
 
-// Drawings made while a broker's clock was unknown sit on broker time. Move them with their candles.
-// Drawings whose points all fall on midnight come from daily charts, where dates stay as they are.
-export function convertDrawings(drawings, clock) {
+// Drawings belong to the candles they were made on: when those move to another clock, so do they.
+export function moveDrawings(drawings, from, to) {
   return (drawings || []).map((d) => {
-    if (!Array.isArray(d?.points) || d.points.every((p) => !Number.isFinite(p?.time) || p.time % DAY === 0)) return d;
-    return { ...d, points: d.points.map((p) => (Number.isFinite(p?.time) ? { ...p, time: toUtc(p.time, "1h", clock) } : p)) };
+    if (!Array.isArray(d?.points)) return d;
+    const times = moveTimes(d.points.map((p) => p?.time), from, to);
+    return { ...d, points: d.points.map((p, i) => (Number.isFinite(p?.time) ? { ...p, time: times[i] } : p)) };
   });
 }

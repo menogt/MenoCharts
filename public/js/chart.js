@@ -21,6 +21,7 @@ import { openDataSources } from "./data-sources.js";
 import { stream } from "./stream.js";
 import { enforceLockedRr } from "../lib/position-math.js";
 import { findNextSessionBar } from "../lib/replay-journal.js";
+import { insideOf, moveTimes, parseClockTag } from "../lib/broker-clock.js";
 import { datasetKey, reconcileFeed, feedStatus, instrumentType, instrumentLabels, formatCandleTime, marketClosed, marketSession, sessionTypeForSymbol, isStockPricePreview, mergeCandles, ROUTES, canChooseSpotMetalFeed } from "../lib/feed-identity.js";
 import { DEMO_LOCKED, DEMO_LIMITS, MAX_INDICATORS_FULL } from "./edition.js";
 import { mountChartWatermark } from "./brand-ui.js";
@@ -840,14 +841,15 @@ export class ChartPane {
       if (!h) { this.loadMtf(ind.tf); return { pending: true }; }
       if (h.error) return { error: h.error };
       let hb = h.bars;
+      const own = insideOf(ind.tf, bars, this.feedSnapshot?.feed);
       if (this.replay && bars.length) {
         // replay: only higher-timeframe bars that had finished by the replayed bar
-        const cEnd = bars.at(-1).time + parseTf(this.cfg.tf).seconds, hs = parseTf(ind.tf).seconds;
+        const cEnd = own.at(-1).time + parseTf(this.cfg.tf).seconds, hs = parseTf(ind.tf).seconds;
         hb = hb.filter((x, j) => (j + 1 < hb.length ? hb[j + 1].time : x.time + hs) <= cEnd);
       }
       if (!hb.length) return {};
       const res = compute(ind.id, hb, src.startsWith("ind:") ? { ...ind.params, source: "close" } : ind.params);
-      return mapToChart(res, hb, ind.tf, bars, this.cfg.tf);
+      return mapToChart(res, hb, ind.tf, own, this.cfg.tf);
     }
     if (src.startsWith("ind:")) {
       const [, uid, key] = src.split(":");
@@ -2123,6 +2125,18 @@ export class ChartPane {
     this.updateLegend();
   }
 
+  // Times saved in this chart's indicators, such as an anchored VWAP's start, are in UTC. On MT5 charts from
+  // before the broker's clock was known they are still in the broker's time: move them once.
+  settleAnchors(feed) {
+    const mt5 = feed?.id === "mt5-bridge", clock = parseClockTag(feed?.clock);
+    if (this.cfg.utcAnchors || (mt5 && !clock)) return;
+    if (mt5) for (const ind of this.cfg.indicators) for (const p of BY_ID[ind.id]?.inputs || []) {
+      if (p.type === "time" && ind.params?.[p.key] > 0) ind.params = { ...ind.params, [p.key]: moveTimes([ind.params[p.key]], null, clock)[0] };
+    }
+    this.cfg.utcAnchors = true;
+    this.app.persist();
+  }
+
   applyFeed(response, resetView) {
     if (response.symbol !== this.cfg.symbol || response.tf !== this.cfg.tf) return;
     const before = this.feedSnapshot;
@@ -2134,6 +2148,7 @@ export class ChartPane {
       this.mtfLoading = {};
     }
     this.feedSnapshot = current;
+    this.settleAnchors(current.feed);
     this.provider = current.provider;
     this.notes = current.notes || [];
     this.bars = current.candles;

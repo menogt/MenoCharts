@@ -19,6 +19,7 @@ import * as store from "./lib/store.js";
 import * as info from "./lib/market-info.js";
 import { registerIndicator, INDICATORS } from "./public/lib/indicators.js";
 import { conditionFn, backtest, magnifierTf } from "./public/lib/backtest.js";
+import { insideOf } from "./public/lib/broker-clock.js";
 import { quantChecks } from "./public/lib/quant.js";
 import { parseTf } from "./public/lib/series.js";
 import { isStockPricePreview } from "./public/lib/feed-identity.js";
@@ -295,6 +296,7 @@ async function mapLimit(items, n, fn) {
 // ---------- Meno Engine (/api/v1/* + multiplexed /api/v1/ws) ----------
 let activePort = START_PORT;
 const engine = createEngine({
+  onStateMoved: () => broadcast("state", {}), // windows take over the moved drawings
   dataDir: store.DATA_DIR,
   rootDir: ROOT,
   portFn: () => activePort,
@@ -504,7 +506,7 @@ async function handle(req, res) {
         if (m) {
           const r = await data.getCandles(symbol, m.tf, Math.ceil(span / m.seconds) + 10);
           if (isStockPricePreview(r.feed)) throw httpError(422, "The bar magnifier needs full candles at the lower interval.");
-          subBars = r.candles.filter((c) => c.time >= candles[0].time && c.time < candles.at(-1).time + sec);
+          subBars = insideOf(tf, r.candles, r.feed).filter((c) => c.time >= candles[0].time && c.time < candles.at(-1).time + sec);
         }
       }
       let r, q;

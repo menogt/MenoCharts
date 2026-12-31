@@ -192,30 +192,38 @@ export class StateDb {
     return { ok: true };
   }
 
+  /** The broker clock that one MT5 symbol's saved times are for: { venue, base, dst }, or null. */
+  drawingClock(symbol) {
+    try { return JSON.parse(this._stmts.getMeta.get(`mt5_drawings_clock:${symbol}`)?.value ?? "null"); } catch { return null; }
+  }
+
   /**
-   * Run `convert` over every saved drawing of one symbol, in the open workspace and the saved ones, at most
-   * once per symbol ever. With no `convert`, only record that this symbol needs nothing.
+   * Run `convert` (null for no change) over one symbol's drawings, in the open workspace and the saved ones,
+   * and note the clock they are for now. Returns whether there were any to move.
    */
-  moveDrawingsOnce(symbol, convert) {
-    const key = `mt5_drawings_utc:${symbol}`;
-    if (this._stmts.getMeta.get(key)) return false;
+  moveDrawings(symbol, convert, note) {
     const read = (name) => {
       try { return JSON.parse(this._stmts.getStateKey.get(name)?.value_json ?? "null"); } catch { return null; }
     };
+    let moved = false;
     this._inTransaction(() => {
       if (convert) {
         const now = Date.now(), drawings = read("drawings"), workspaces = read("workspaces");
         if (drawings?.[symbol]?.length) {
           drawings[symbol] = convert(drawings[symbol]);
           this._stmts.upsertState.run("drawings", JSON.stringify(drawings), now);
+          moved = true;
         }
         const saved = Array.isArray(workspaces) ? workspaces.filter((w) => w?.snapshot?.drawings?.[symbol]?.length) : [];
         for (const w of saved) w.snapshot.drawings[symbol] = convert(w.snapshot.drawings[symbol]);
-        if (saved.length) this._stmts.upsertState.run("workspaces", JSON.stringify(workspaces), now);
+        if (saved.length) {
+          this._stmts.upsertState.run("workspaces", JSON.stringify(workspaces), now);
+          moved = true;
+        }
       }
-      this._stmts.setMeta.run(key, "1");
+      this._stmts.setMeta.run(`mt5_drawings_clock:${symbol}`, note);
     });
-    return Boolean(convert);
+    return moved;
   }
 
   listTemplates() {

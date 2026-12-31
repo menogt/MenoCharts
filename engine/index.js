@@ -9,7 +9,7 @@ import { createV1Handler } from "./http.js";
 import { createBridgeController } from "./mt5-bridge.js";
 import * as alerts from "../lib/alerts.js";
 
-export function createEngine({ dataDir, rootDir, portFn, version, allowRequest, readBody, send, wsFactory, offline } = {}) {
+export function createEngine({ dataDir, rootDir, portFn, version, allowRequest, readBody, send, wsFactory, offline, onStateMoved } = {}) {
   const db = getMarketDb(dataDir);
   const stateDb = getStateDb(dataDir);
   const streamHub = new StreamHub({ db, ...(wsFactory ? { wsFactory } : {}), ...(offline !== undefined ? { offline } : {}) });
@@ -25,7 +25,7 @@ export function createEngine({ dataDir, rootDir, portFn, version, allowRequest, 
   });
   const bridgeController = createBridgeController({ rootDir, portFn });
   const unsubAlerts = alerts.onFire((event) => wsServer.broadcastJson({ type: "alert", event }));
-  const handleHttp = createV1Handler({ db, stateDb, wsServer, streamHub, bridgeController, version, readBody, send });
+  const handleHttp = createV1Handler({ db, stateDb, wsServer, streamHub, bridgeController, version, readBody, send, onStateMoved });
 
   return {
     db,

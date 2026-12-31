@@ -1531,6 +1531,7 @@ export class App {
   listenAlerts() {
     if (this.demoMode || this.limitedTest || typeof EventSource === "undefined") return;
     const es = new EventSource("/api/events");
+    es.addEventListener("state", () => this.refreshState());
     es.addEventListener("alert", (m) => {
       const e = JSON.parse(m.data);
       this.toastAlert("Alert", e.text, 12000);
