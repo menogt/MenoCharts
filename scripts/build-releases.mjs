@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// Builds all distribution packages for Meno Charts v1.5.0:
+// Builds all distribution packages of the version in package.json, here called X:
 //   Software 1 — Standard Edition (API feeds default, switchable to MT5 Bridge):
-//     - dist/MenoCharts-Standard-Desktop-1.5.0-x64/
-//     - dist/MenoCharts-Standard-Portable-1.5.0-x64.zip
-//     - dist/MenoCharts-Standard-Setup-1.5.0-x64.exe
-//     - dist/MenoCharts-Standard-Web-1.5.0.zip
+//     - dist/MenoCharts-Standard-Desktop-X-x64/
+//     - dist/MenoCharts-Standard-Portable-X-x64.zip
+//     - dist/MenoCharts-Standard-Setup-X-x64.exe
+//     - dist/MenoCharts-Standard-Web-X.zip
 //   Software 2 — MT5 Bridge Edition (MT5 Bridge default, bundled MQL5 EA + Python bridge):
-//     - dist/MenoCharts-MT5-Desktop-1.5.0-x64/
-//     - dist/MenoCharts-MT5-Portable-1.5.0-x64.zip
-//     - dist/MenoCharts-MT5-Setup-1.5.0-x64.exe
+//     - dist/MenoCharts-MT5-Desktop-X-x64/
+//     - dist/MenoCharts-MT5-Portable-X-x64.zip
+//     - dist/MenoCharts-MT5-Setup-X-x64.exe
 
 import fs from "node:fs";
 import path from "node:path";
@@ -169,22 +169,27 @@ export const DEMO_LIMITS = Object.freeze({
   fs.writeFileSync(path.join(targetAppDir, "public", "js", "edition.js"), pub, "utf8");
 }
 
-function generateLauncherCs({ appTitle, dataFolder, mutexName, version, defaultPort }) {
-  const baseCs = fs.readFileSync(path.join(ROOT, "windows", "MenoCharts.cs"), "utf8");
-  return baseCs
-    .replace(/\[assembly: AssemblyTitle\(".*?"\)\]/, `[assembly: AssemblyTitle(${JSON.stringify(appTitle)})]`)
-    .replace(/\[assembly: AssemblyProduct\(".*?"\)\]/, `[assembly: AssemblyProduct(${JSON.stringify(appTitle)})]`)
-    .replace(/\[assembly: AssemblyCompany\(".*?"\)\]/, `[assembly: AssemblyCompany("Meno Pixels")]`)
-    .replace(/\[assembly: AssemblyVersion\(".*?"\)\]/, `[assembly: AssemblyVersion("${version}.0")]\n[assembly: AssemblyFileVersion("${version}.0")]`)
-    .replace(/internal const string Title = ".*?";/, `internal const string Title = ${JSON.stringify(appTitle)};`)
-    .replace(/"Meno Charts"\);/, `${JSON.stringify(dataFolder)});`)
-    .replace(/Local\\\\MenoChartsDesktop-Check/, `Local\\\\${mutexName}-Check`)
-    .replace(/Local\\\\MenoChartsDesktop-Reopen/, `Local\\\\${mutexName}-Reopen`)
-    .replace(/Local\\\\MenoChartsDesktop"/, `Local\\\\${mutexName}"`)
-    .replace(/start\.EnvironmentVariables\["PORT"\] = "3777";/, `start.EnvironmentVariables["PORT"] = ${JSON.stringify(String(defaultPort))};`);
+export function generateLauncherCs({ appTitle, dataFolder, mutexName, version, defaultPort }) {
+  let cs = fs.readFileSync(path.join(ROOT, "windows", "MenoCharts.cs"), "utf8");
+  // A pattern that no longer matches would quietly ship one edition with the other's name, folder or lock.
+  const put = (pattern, text) => {
+    if (!pattern.test(cs)) throw new Error(`windows/MenoCharts.cs has nothing matching ${pattern}`);
+    cs = cs.replace(pattern, () => text);
+  };
+  put(/\[assembly: AssemblyTitle\(".*?"\)\]/, `[assembly: AssemblyTitle(${JSON.stringify(appTitle)})]`);
+  put(/\[assembly: AssemblyProduct\(".*?"\)\]/, `[assembly: AssemblyProduct(${JSON.stringify(appTitle)})]`);
+  put(/\[assembly: AssemblyCompany\(".*?"\)\]/, `[assembly: AssemblyCompany("Meno Pixels")]`);
+  put(/\[assembly: AssemblyVersion\(".*?"\)\]/, `[assembly: AssemblyVersion("${version}.0")]\n[assembly: AssemblyFileVersion("${version}.0")]`);
+  put(/internal const string Title = ".*?";/, `internal const string Title = ${JSON.stringify(appTitle)};`);
+  put(/"Meno Charts"\);/, `${JSON.stringify(dataFolder)});`);
+  put(/@"Local\\MenoChartsDesktop-Check"/, `@"Local\\${mutexName}-Check"`);
+  put(/@"Local\\MenoChartsDesktop-Reopen"/, `@"Local\\${mutexName}-Reopen"`);
+  put(/@"Local\\MenoChartsDesktop"/, `@"Local\\${mutexName}"`);
+  put(/start\.EnvironmentVariables\["PORT"\] = "3777";/, `start.EnvironmentVariables["PORT"] = ${JSON.stringify(String(defaultPort))};`);
+  return cs;
 }
 
-function generateInstallerCs({ appTitle, installFolder, dataFolder, uninstallKey, defaultPort, exeName, version }) {
+export function generateInstallerCs({ appTitle, installFolder, dataFolder, uninstallKey, defaultPort, exeName, version }) {
   return `using System;
 using System.Diagnostics;
 using System.Drawing;
@@ -249,8 +254,8 @@ internal static class SetupProgram
         );
         if (silent)
         {
-            InstallTo(targetDir, null);
-            return 0;
+            try { InstallTo(targetDir, null); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }
         }
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -405,14 +410,18 @@ internal static class SetupProgram
         {
             string uninstPath = Path.Combine(targetDir, "uninstall.cmd");
             string script = "@echo off\\r\\n" +
-                "taskkill /F /IM \\"" + EscapeCmdPath(Path.GetFileName(exePath)) + "\\" >nul 2>&1\\r\\n" +
+                "cd /d \\"%TEMP%\\"\\r\\n" +
+                "taskkill /F /T /IM \\"" + EscapeCmdPath(Path.GetFileName(exePath)) + "\\" >nul 2>&1\\r\\n" +
                 "del /F /Q \\"" + EscapeCmdPath(startMenu) + "\\" >nul 2>&1\\r\\n" +
                 "del /F /Q \\"" + EscapeCmdPath(desktop) + "\\" >nul 2>&1\\r\\n" +
                 "reg delete \\"HKCU\\\\Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\" + UninstallKey + "\\" /f >nul 2>&1\\r\\n" +
-                "start /b \\"\\" cmd /c \\"timeout /t 1 /nobreak >nul & rmdir /s /q \\\\\\"" + EscapeCmdPath(targetDir) + "\\\\\\"\\"\\r\\n";
+                // cmd has no \\" escape: with these quotes it drops the outer pair and keeps the path's own.
+                "start \\"\\" /b cmd /c \\"ping -n 3 127.0.0.1 >nul & rmdir /s /q \\"" + EscapeCmdPath(targetDir) + "\\"\\"\\r\\n";
             File.WriteAllText(uninstPath, script);
 
-            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + UninstallKey))
+            // Versions up to 1.6.3 wrote this under a garbled name, where Windows never looked.
+            Registry.CurrentUser.DeleteSubKeyTree("SoftwareMicrosoftWindowsCurrentVersionUninstall" + UninstallKey, false);
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + UninstallKey))
             {
                 if (key == null) return;
                 key.SetValue("DisplayName", AppTitle);
@@ -724,6 +733,9 @@ CMD ["node", "start-web.js"]
         value: "0.0.0.0"
       - key: TRUST_PROXY
         value: "1"
+      # Render's own Cloudflare layer sets this to the visitor's address.
+      - key: CLIENT_IP_HEADER
+        value: "cf-connecting-ip"
       - key: ALLOWED_HOSTS
         value: "*.onrender.com"
 `,
@@ -737,7 +749,12 @@ MENO_WEB_MODE=1
 MENO_SAFE_WEB_FEEDS=1
 HOST=0.0.0.0
 PORT=3000
+
+# How many proxies of yours are in front of this server (Nginx, Caddy, a tunnel). Remove it without one:
+# visitors could then pretend to be someone else and get around the request limit.
 TRUST_PROXY=1
+# Behind Cloudflare, when the server can't be reached any other way:
+# CLIENT_IP_HEADER=cf-connecting-ip
 
 ALLOWED_HOSTS=charts.menopixels.studio
 ALLOWED_ORIGINS=https://charts.menopixels.studio
@@ -760,6 +777,7 @@ ALLOWED_ORIGINS=https://charts.menopixels.studio
 - **Max 10 indicators per chart**, **16-pane layouts**, **Strategy Tester**, **Screener**, and **5,000-bar depth** enabled.
 - \`MENO_WEB_MODE=1\` isolates visitor state to browser \`localStorage\` and disables host writes / custom JS execution.
 - Set \`MENO_SAFE_WEB_FEEDS=1\` (enabled in Docker/Render templates) on public websites to disable third-party scraped feeds.
+- \`TRUST_PROXY\` is the number of proxies you run in front of this server. Requests are limited per visitor, by the address your proxy saw. See the environment variables in \`docs/FULL-DOCUMENTATION.md\`.
 `,
   );
 
@@ -768,6 +786,7 @@ ALLOWED_ORIGINS=https://charts.menopixels.studio
   return { webDir, webZip };
 }
 
+function main() {
 fs.mkdirSync(DIST, { recursive: true });
 if (!fs.existsSync(CSC)) {
   throw new Error(`C# compiler not found at ${CSC}`);
@@ -807,3 +826,6 @@ console.log("Software 1 (Standard Portable):", std.portableZip);
 console.log("Software 1 (Standard Web Zip): ", web.webZip);
 console.log("Software 2 (MT5 Setup):        ", mt5.setupExe);
 console.log("Software 2 (MT5 Portable):     ", mt5.portableZip);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
