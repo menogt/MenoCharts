@@ -47,7 +47,8 @@ function ensureWebView2() {
     [
       "-NoProfile",
       "-Command",
-      `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '${WEBVIEW2_URL}' -OutFile '${nupkgPath.replace(/'/g, "''")}' -TimeoutSec 120`,
+      // Drawing a progress bar slows this download down many times over.
+      `$ProgressPreference = 'SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '${WEBVIEW2_URL}' -OutFile '${nupkgPath.replace(/'/g, "''")}' -TimeoutSec 120`,
     ],
     { stdio: "inherit" },
   );
