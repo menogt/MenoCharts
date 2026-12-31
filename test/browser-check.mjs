@@ -130,6 +130,8 @@ const line = (name, type = "trend") => `(()=>{const p=app.active,s=p.shown,n=s.l
 await a.run(`(app.active.commitDrawing(${line("t1")}), app.saveQueue)`);
 const anchor = () => a.run("app.active.drawings.items.find(d=>d.id==='t1').points[0].time");
 const drawnAt = await anchor();
+// The low of the candle that the drawing starts on, which is where it was drawn.
+const onItsCandle = () => a.run("(()=>{const p=app.active.drawings.items.find(d=>d.id==='t1').points[0];return app.active.shown.find(b=>b.time===p.time)?.low===p.price})()");
 ok("until its clock is known, broker time is shown as it is", (await a.last())[0] === hour() + OFFSET);
 await until(() => b.items().then((x) => x === "t1"));
 const c0 = await open(); // shows another chart while the clock is learned
@@ -138,9 +140,9 @@ await until(() => c0.run("app.active.feedSnapshot?.feed?.requested==='MT5:EURUSD
 await tick(2555.5, { utcOffset: OFFSET });
 let ms = await until(async () => (await Promise.all([a.last(), b.last()])).every((x) => x[0] === hour() && Math.abs(x[4] - 2555.5) < 0.01));
 ok("open charts move to the right time once the clock is known", ms >= 0, `${ms} ms, last candle ${new Date((await a.last())[0] * 1000).toISOString()}`);
-ms = await until(async () => (await anchor()) === drawnAt - OFFSET);
+ms = await until(async () => (await anchor()) !== drawnAt && (await onItsCandle()));
 ok("their drawings move along", ms >= 0, `${ms} ms`);
-ms = await until(async () => (await c0.run(`app.state.drawings['${SYMBOL}'][0].points[0].time`)) === drawnAt - OFFSET);
+ms = await until(async () => (await c0.run(`app.state.drawings['${SYMBOL}'][0].points[0].time`)) === (await anchor()));
 ok("also in a window that shows another chart", ms >= 0, `${ms} ms`);
 await c0.close();
 ok("the feed details name the clock", /UTC\+3/.test(await a.run("app.active.feedSnapshot.clockNote || ''")));

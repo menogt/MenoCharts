@@ -63,6 +63,28 @@ test("a Nasdaq preview does not replace the active stock chart, its viewport or 
   assert.deepEqual(fresh.bars, full.candles);
 });
 
+test("an indicator's saved start time follows its MT5 candles, and nothing else", () => {
+  const t = Date.parse("2026-12-16T13:00:00Z") / 1000, H = 3600;
+  const make = (cfg = {}) => Object.assign(Object.create(ChartPane.prototype), {
+    cfg: { indicators: [{ id: "avwap", params: { anchor: t, src: "hlc3" } }, { id: "ema", params: { len: 9 } }], ...cfg },
+    saved: 0, app: { persist() { chart.saved++; } },
+  });
+  const mt5 = (clock, venue = "Broker") => ({ id: "mt5-bridge", venue, clock });
+  const see = (feed) => { chart.settleAnchors(feed); return [(chart.cfg.indicators[0].params.anchor - t) / H, chart.saved]; };
+  let chart = make();
+  assert.deepEqual(see(mt5()), [0, 0], "the clock isn't known yet");
+  assert.deepEqual(see(mt5("120us")), [-2, 1]);
+  assert.deepEqual(see(mt5("120us")), [-2, 1], "once");
+  chart = Object.assign(make(), { cfg: JSON.parse(JSON.stringify(chart.cfg)) });
+  assert.deepEqual(see(mt5("180none")), [-3, 1], "also after a restart, when the clock was corrected");
+  assert.deepEqual(see({ id: "binance", venue: "binance" }), [-3, 1]);
+  assert.deepEqual(see(mt5("0eu", "Another")), [-3, 1], "another broker's candles are in UTC too");
+  assert.deepEqual(chart.cfg.indicators[1].params, { len: 9 });
+  chart = make();
+  assert.deepEqual(see({ id: "binance", venue: "binance" }), [0, 0]);
+  assert.deepEqual(see(mt5("120us")), [0, 0], "set on a chart that was always in UTC");
+});
+
 test("the chart holds its snapshot through a failure, reloads a full replacement, and ignores late polls", async () => {
   const now = Math.floor(Date.now() / 60000) * 60;
   const chart = Object.create(ChartPane.prototype);

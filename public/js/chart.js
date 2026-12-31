@@ -2126,15 +2126,23 @@ export class ChartPane {
   }
 
   // Times saved in this chart's indicators, such as an anchored VWAP's start, are in UTC. On MT5 charts from
-  // before the broker's clock was known they are still in the broker's time: move them once.
+  // before the broker's clock was known they are still in the broker's time, and a corrected clock moves the
+  // candles again: `utcAnchors` keeps the clock they were moved with, or true if they never needed it.
   settleAnchors(feed) {
-    const mt5 = feed?.id === "mt5-bridge", clock = parseClockTag(feed?.clock);
-    if (this.cfg.utcAnchors || (mt5 && !clock)) return;
-    if (mt5) for (const ind of this.cfg.indicators) for (const p of BY_ID[ind.id]?.inputs || []) {
-      if (p.type === "time" && ind.params?.[p.key] > 0) ind.params = { ...ind.params, [p.key]: moveTimes([ind.params[p.key]], null, clock)[0] };
+    const was = this.cfg.utcAnchors;
+    if (feed?.id !== "mt5-bridge") { this.cfg.utcAnchors = was || true; return; }
+    const same = was?.venue === feed.venue && !!was, clock = feed.clock || "", to = parseClockTag(clock);
+    if (same ? was.clock === clock : !to) return;
+    this.cfg.utcAnchors = { venue: feed.venue, clock };
+    if (was && !same) return;
+    let moved = false;
+    for (const ind of this.cfg.indicators || []) for (const p of BY_ID[ind.id]?.inputs || []) {
+      const time = p.type === "time" ? ind.params?.[p.key] : 0;
+      if (!(time > 0)) continue;
+      ind.params = { ...ind.params, [p.key]: moveTimes([time], parseClockTag(was?.clock), to)[0] };
+      moved = true;
     }
-    this.cfg.utcAnchors = true;
-    this.app.persist();
+    if (moved) this.app.persist();
   }
 
   applyFeed(response, resetView) {

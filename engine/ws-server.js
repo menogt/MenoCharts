@@ -217,8 +217,13 @@ export class MenoWsServer {
     this.clients = new Set();
     this._pingTimer = setInterval(() => {
       for (const c of this.clients) c.ping();
+      this.forgetOldUpgrades();
     }, pingMs);
     this._pingTimer.unref?.();
+  }
+
+  forgetOldUpgrades(now = Date.now()) {
+    for (const [ip, times] of this._upgradeHits) if (times.at(-1) <= now - 60_000) this._upgradeHits.delete(ip);
   }
 
   attach(httpServer) {

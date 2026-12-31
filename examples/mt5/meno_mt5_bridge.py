@@ -12,13 +12,14 @@ Usage:
     python examples/mt5/meno_mt5_bridge.py --symbols XAUUSD,EURUSD --url http://127.0.0.1:3777
 Then open MT5:XAUUSD or MT5:EURUSD inside Meno Charts.
 
-You can leave it running. History is sent again whenever Meno Charts was closed or MetaTrader lost its
-connection, so gaps fill themselves. Times are sent as MetaTrader reports them, in the broker's time
+You can leave it running. History is sent again whenever Meno Charts or MetaTrader was closed or MetaTrader
+lost its connection, so gaps fill themselves. Times are sent as MetaTrader reports them, in the broker's time
 zone; Meno Charts works out the difference from UTC from the live ticks.
 """
 
 import argparse
 import json
+import subprocess
 import sys
 import time
 import urllib.error
@@ -41,6 +42,8 @@ TF_MAP = {
 }
 TOPUP_BARS = 3  # sent each minute: the bars that just closed, and the current one
 RETRY_SECONDS = 5
+REFUSED_SECONDS = 30  # Meno Charts answered with an error: no hurry
+HISTORY_TRIES = 30  # MetaTrader downloads history when it is first asked for, which can take a while
 
 
 class Unreachable(Exception):
@@ -67,12 +70,12 @@ def post_json(url, payload, token=""):
         raise Unreachable(str(exc)) from exc
 
 
-def push_bars(base_url, symbol, tf, count, broker, token=""):
-    """Send the latest bars of one timeframe. Returns how many MetaTrader had."""
+def read_bars(symbol, tf, count):
+    """The latest bars of one timeframe, as far as MetaTrader has them."""
     rates = mt5.copy_rates_from_pos(symbol, TF_MAP[tf], 0, count)
-    if rates is None or len(rates) == 0:
-        return 0
-    bars = [
+    if rates is None:
+        return []
+    return [
         {
             "time": int(r["time"]),
             "open": float(r["open"]),
@@ -83,25 +86,71 @@ def push_bars(base_url, symbol, tf, count, broker, token=""):
         }
         for r in rates
     ]
-    post_json(
-        f"{base_url}/api/v1/bridge/bars",
-        {"symbol": symbol, "tf": tf, "bars": bars, "broker": broker},
-        token=token,
-    )
-    return len(bars)
 
 
-def push_history(base_url, symbol, tfs, count, broker, token=""):
-    for tf in tfs:
-        try:
-            sent = push_bars(base_url, symbol, tf, count, broker, token=token)
-        except RuntimeError as exc:
-            print(f"[warn] Meno Charts refused {symbol} ({tf}): {exc}", file=sys.stderr, flush=True)
-            continue
-        if sent:
-            print(f"[ok] Pushed {sent} bars -> MT5:{symbol} ({tf})", flush=True)
-        else:
-            print(f"[warn] No MT5 rates for {symbol} {tf}", flush=True)
+def push_bars(base_url, symbol, tf, bars, broker, token=""):
+    if bars:
+        post_json(
+            f"{base_url}/api/v1/bridge/bars",
+            {"symbol": symbol, "tf": tf, "bars": bars, "broker": broker},
+            token=token,
+        )
+
+
+class History:
+    """The history that still has to be sent, per symbol and timeframe."""
+
+    def __init__(self, symbols, tfs):
+        self.keys = [(symbol, tf) for symbol in symbols for tf in tfs]
+        self.warned = set()
+        self.request()
+
+    def request(self):
+        """Everything has to be sent, for the first time or again after a gap."""
+        self.due = {key: {"tries": 0, "sent": 0, "not_before": 0.0} for key in self.keys}
+
+    def warn(self, key, text):
+        if key not in self.warned:
+            self.warned.add(key)
+            print(f"[warn] {text}", file=sys.stderr, flush=True)
+
+    def push(self, base_url, count, broker, token=""):
+        """Send what MetaTrader has by now. What it is still downloading stays due."""
+        for key in list(self.due):
+            symbol, tf = key
+            state = self.due[key]
+            if time.monotonic() < state["not_before"]:
+                continue
+            bars = read_bars(symbol, tf, count)
+            if len(bars) > state["sent"]:
+                try:
+                    push_bars(base_url, symbol, tf, bars, broker, token=token)
+                except RuntimeError as exc:
+                    self.warn(key, f"Meno Charts refused {symbol} ({tf}): {exc}")
+                    state["not_before"] = time.monotonic() + REFUSED_SECONDS
+                    continue
+                state["sent"] = len(bars)
+                print(f"[ok] Pushed {len(bars)} bars -> MT5:{symbol} ({tf})", flush=True)
+            state["tries"] += 1
+            if len(bars) >= count or (bars and state["tries"] >= HISTORY_TRIES):
+                del self.due[key]
+            elif state["tries"] >= HISTORY_TRIES:
+                self.warn(key, f"MetaTrader has no {tf} bars for {symbol}. Is the symbol's name right? Still trying.")
+                state["not_before"] = time.monotonic() + REFUSED_SECONDS
+        if not self.due:
+            print("Streaming live ticks (Ctrl+C to stop)...", flush=True)
+
+
+def terminal_running():
+    """Whether a MetaTrader 5 window is open. Asking the package itself would open a closed one."""
+    try:
+        out = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq terminal64.exe", "/FO", "CSV", "/NH"],
+            capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return b"terminal64.exe" in out.lower()
 
 
 def push_tick(base_url, symbol, tfs, tick, broker, token=""):
@@ -146,28 +195,38 @@ def main():
     for sym in symbols:
         mt5.symbol_select(sym, True)
 
-    history_due = list(symbols)
+    history = History(symbols, tfs)
     last_tick = {}
     last_minute = None
     connected = True
+    closed = False
     reachable = True
     warned = set()
     try:
         while True:
             try:
                 info = mt5.terminal_info()
+                if info is None:
+                    if not closed:
+                        print("MetaTrader was closed. Waiting until it is open again...", flush=True)
+                    closed, connected = True, False
+                    if not (terminal_running() and mt5.initialize()):
+                        time.sleep(RETRY_SECONDS)
+                        continue
+                    for sym in symbols:
+                        mt5.symbol_select(sym, True)
+                    continue
+                closed = False
                 now_connected = bool(getattr(info, "connected", True))
                 if now_connected and not connected:
                     print("MetaTrader is connected again. Filling in missed bars...", flush=True)
                     time.sleep(RETRY_SECONDS)  # they are being downloaded now
-                    history_due = list(symbols)
+                    broker = getattr(info, "company", None) or broker
+                    history.request()
                 connected = now_connected
 
-                while history_due:
-                    push_history(args.url, history_due[0], tfs, args.bars, broker, token=args.token)
-                    history_due.pop(0)
-                    if not history_due:
-                        print("Streaming live ticks (Ctrl+C to stop)...", flush=True)
+                if history.due:
+                    history.push(args.url, args.bars, broker, token=args.token)
 
                 # Candles built from polled ticks can miss a high or low: replace them with the broker's own.
                 minute = int(time.time() // 60)
@@ -177,7 +236,7 @@ def main():
                     try:
                         if top_up:
                             for tf in tfs:
-                                push_bars(args.url, sym, tf, TOPUP_BARS, broker, token=args.token)
+                                push_bars(args.url, sym, tf, read_bars(sym, tf, TOPUP_BARS), broker, token=args.token)
                         tick = mt5.symbol_info_tick(sym)
                         if not tick or tick.bid <= 0 or tick.time_msc == last_tick.get(sym):
                             continue
@@ -195,7 +254,7 @@ def main():
                 if reachable:
                     reachable = False
                     print(f"[warn] Can't reach Meno Charts at {args.url} ({exc}). Retrying.", file=sys.stderr, flush=True)
-                history_due = list(symbols)
+                history.request()
                 time.sleep(RETRY_SECONDS)
     except KeyboardInterrupt:
         print("\nStopped MT5 bridge.", flush=True)

@@ -13,7 +13,8 @@ process.env.QT_OFFLINE = "1";
 process.env.MENO_WEB_MODE = "1";
 process.env.ALLOWED_HOSTS = "127.0.0.1";
 const { clientIp } = await import("../engine/rate-limit.js");
-const { encodingFor } = await import("../engine/compress.js");
+const { compressFile, encodingFor } = await import("../engine/compress.js");
+const { MenoWsServer } = await import("../engine/ws-server.js");
 const { start } = await import("../server.js");
 const { server, port } = await start(0);
 test.after(() => { server.closeAllConnections?.(); server.close(); });
@@ -85,6 +86,28 @@ test("text is compressed for visitors who accept it, and stays byte for byte the
   }
   const identity = await get("/js/app.js", { "Accept-Encoding": "identity" });
   assert.equal(identity.headers["content-encoding"], undefined);
+});
+
+test("a file is compressed once, for everyone who asks at the same time and in any spelling", async () => {
+  const file = path.join(root, "public", "js", "app.js"), bytes = fs.readFileSync(file);
+  const spellings = process.platform === "win32" ? [file, file.toUpperCase(), file.replace("app.js", "App.JS")] : [file, file, file];
+  let reads = 0;
+  const ask = (name) => compressFile(name, "test-etag", "br", async () => { reads++; return bytes; });
+  const out = await Promise.all([...spellings, ...spellings].map(ask));
+  out.push(await ask(spellings[1]));
+  assert.equal(reads, 1);
+  for (const o of out) assert.equal(o, out[0]);
+  assert.deepEqual(zlib.brotliDecompressSync(out[0]), bytes);
+  await assert.rejects(compressFile(file, "other", "br", async () => { throw new Error("disk"); }), /disk/);
+  assert.deepEqual(zlib.brotliDecompressSync(await compressFile(file, "other", "br", async () => bytes)), bytes, "a failure isn't kept");
+});
+
+test("who tried to connect is forgotten after a minute", () => {
+  const ws = new MenoWsServer();
+  test.after(() => ws.close());
+  ws._upgradeHits.set("a", [1_000, 30_000]).set("b", [1_000, 70_000]);
+  ws.forgetOldUpgrades(95_000);
+  assert.deepEqual([...ws._upgradeHits.keys()], ["b"]);
 });
 
 test("API answers are compressed too, small ones and errors arrive as they are", async () => {

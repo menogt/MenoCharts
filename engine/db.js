@@ -121,6 +121,9 @@ export class MarketDb {
       `),
       hasCandle: this.db.prepare("SELECT 1 FROM candles WHERE dataset_hash = ? AND time = ?"),
       countCandlesForDataset: this.db.prepare("SELECT COUNT(*) AS n FROM candles WHERE dataset_hash = ?"),
+      barsAfterGap: this.db.prepare(`SELECT time FROM (
+        SELECT time, time - LAG(time) OVER (ORDER BY time) AS gap FROM candles WHERE dataset_hash = ? AND time > ?
+      ) WHERE gap BETWEEN ? AND ? ORDER BY time`),
       pruneOldCandles: this.db.prepare(`
         DELETE FROM candles
         WHERE dataset_hash = ?
@@ -242,6 +245,11 @@ export class MarketDb {
     const keep = max - Math.min(500, Math.floor(max / 100));
     if (actual > max) this._stmts.pruneOldCandles.run(hash, hash, actual - keep);
     this._counts.set(hash, actual > max ? keep : actual);
+  }
+
+  // The times of bars that come after a pause of `min` to `max` seconds, such as a weekend.
+  barsAfterGap(hash, { after, min, max }) {
+    return this._stmts.barsAfterGap.all(hash, after, min, max).map((r) => r.time);
   }
 
   hasFeed(hash) {

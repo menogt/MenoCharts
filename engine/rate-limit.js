@@ -32,7 +32,7 @@ function limitKey(ip) {
 }
 
 // Who is asking, as far as it can be trusted. A visitor can send any X-Forwarded-For they like; proxies
-// add the address they saw to its end. So only the last entries, the ones our own proxies added, count:
+// add the address they saw to its end (Nginx only when told to, see the documentation). So only the last entries, the ones our own proxies added, count:
 //   TRUST_PROXY=1            one proxy in front (Nginx, Caddy, a tunnel): the last entry
 //   TRUST_PROXY=2            two in front (say Cloudflare, then Nginx): the one before it, and so on
 //   CLIENT_IP_HEADER=name    with TRUST_PROXY: a header the proxy always sets itself, like cf-connecting-ip

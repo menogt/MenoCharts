@@ -289,6 +289,26 @@ test("topping up the latest bars doesn't read or count the whole history", (t) =
   assert.deepEqual(read(db.listFeedsById("mt5-bridge")[0].datasetHash, { limit: 2 }), next);
 });
 
+test("history from many charts at once looks up each symbol's weeks once per push", (t) => {
+  clockAt(t, WINTER);
+  const db = market(t), pairs = ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "NZDUSD", "USDCAD", "USDCHF", "EURGBP", "EURJPY", "GBPJPY", "XAUUSD", "XAGUSD"];
+  const read = db.barsAfterGap.bind(db), looked = [];
+  db.barsAfterGap = (hash, range) => { looked.push(hash); return read(hash, range); };
+  const bars = Array.from({ length: 1500 }, (_, i) => bar(Math.floor(WINTER / H) * H + 2 * H - (1499 - i) * H, 100));
+  for (let round = 0; round < 2; round++) for (const symbol of pairs) {
+    looked.length = 0;
+    ingestBridgeBars(db, { symbol, tf: "1h", broker: "B", bars, utcOffset: 2 * H });
+    assert.ok(looked.length <= 1 + (symbol === pairs[0]), `${symbol}: ${looked.length}`);
+  }
+  assert.deepEqual(getClock(db, "B"), NEW_YORK_CLOSE);
+});
+
+test("new weeks that fit two rules don't change the one that is known", () => {
+  const winterWeeks = Array.from({ length: 6 }, (_, i) => at("2026-01-05T00:00:00Z") + i * 7 * 24 * H);
+  assert.deepEqual(inferClock(2 * H, WINTER, [winterWeeks]), NEW_YORK_CLOSE);
+  assert.deepEqual(inferClock(2 * H, WINTER, [winterWeeks], "eu"), { base: 2 * H, dst: "eu" });
+});
+
 test("stored MT5 bars stay in broker time", (t) => {
   clockAt(t, WINTER);
   const db = market(t), bars = hourly(NEW_YORK_CLOSE, WINTER, 50);

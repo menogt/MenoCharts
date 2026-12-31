@@ -176,7 +176,7 @@ python examples/mt5/meno_mt5_bridge.py --symbols XAUUSD,EURUSD,GBPUSD --url http
 Or attach the `MenoChartsBridge.mq5` Expert Advisor, which needs no Python. Chart the pushed feed inside Meno Charts as **`MT5:XAUUSD`**.
 
 - **Times:** brokers run MetaTrader on their own clock, often UTC+2 in winter and UTC+3 in summer. Meno Charts learns your broker's offset from the bridge or its live ticks and shows the right time, so MT5 charts line up with other feeds, sessions and the economic calendar. 4h and daily candles keep your broker's boundaries. Click the feed badge to see the clock in use.
-- **Gaps:** both bridges send history again after Meno Charts was closed or MetaTrader lost its connection, and replace just-closed candles with the broker's own once a minute. Leave them running.
+- **Gaps:** both bridges send history again after Meno Charts or MetaTrader was closed or lost its connection, and replace just-closed candles with the broker's own once a minute. Leave them running.
 - **Upgrading from 1.6.3 or older:** download the EA again from the **MT5 Bridge** window, replace the old file and compile it. The old one keeps working, without filling gaps.
 - **Access token (optional):** set `MENO_BRIDGE_TOKEN=secret` on the server, and `InpBridgeToken` in the EA or `--token secret` for the script.
 
@@ -200,10 +200,27 @@ Or attach the `MenoChartsBridge.mq5` Expert Advisor, which needs no Python. Char
 | `MENO_TEST_PASSCODE` | Optional shared passcode screen (`HttpOnly` HMAC cookie) in Limited Test Mode |
 | `MENO_TEST_EXPIRES` | Optional ISO date or Unix timestamp when a Limited Test link expires (`HTTP 410`) |
 | `ALLOWED_HOSTS` / `ALLOWED_ORIGINS` | Comma-separated domain allowlists (supports `*.domain.com`) for Web deployments |
-| `TRUST_PROXY` | How many proxies of yours are in front (`1` for just Nginx, Caddy or a tunnel; `2` for Cloudflare then Nginx). Visitors are then told apart by the address that proxy saw in `X-Forwarded-For`. Leave it unset without a proxy |
+| `TRUST_PROXY` | How many proxies of yours are in front (`1` for just Nginx, Caddy or a tunnel; `2` for Cloudflare then Nginx). Visitors are then told apart by the address that proxy saw in `X-Forwarded-For`. Leave it unset without a proxy. Nginx needs a setting for this, see below |
 | `CLIENT_IP_HEADER` | With `TRUST_PROXY`: take the visitor's address from this header instead, such as `cf-connecting-ip`. Only use one that your proxy always sets itself, and make sure the server can't be reached around that proxy |
 | `MENO_BRIDGE_TOKEN` | Optional secret required on `POST /api/v1/bridge/*` |
 | `ALPACA_KEY_ID`, `ALPACA_SECRET_KEY`, `POLYGON_API_KEY`, `OANDA_TOKEN` | Optional server-side API keys (never sent to browsers) |
+
+**Nginx** passes on whatever `X-Forwarded-For` a visitor sends unless it is told to add the address it saw. Without the last line below, visitors can get around the request limit, and honest ones share a single limit:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+Caddy and Cloudflare tunnels add the address by themselves.
+
+The web package reads these variables from a `.env` file next to `start-web.js` as well. From source, use `node --env-file=.env server.js`; with Docker, `docker run --env-file .env`.
 
 ---
 

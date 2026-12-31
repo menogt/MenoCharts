@@ -32,6 +32,7 @@ input int    InpMinTickMs    = 500;                     // Live tick push thrott
 #define SETTLE_MS      5000   // after (re)connecting, wait for the server time and new bars to arrive
 #define RETRY_MS       5000   // Meno Charts not reachable: try again after this long
 #define REFUSED_MS     30000  // Meno Charts answered with an error: no hurry
+#define ANSWER_MS      15000  // how long an answer may take, with many charts sending at once
 #define MAX_SYNC_WAITS 30     // seconds to wait for MetaTrader to download a timeframe
 
 ENUM_TIMEFRAMES g_tfs[];          // timeframes to send
@@ -76,7 +77,7 @@ bool HttpPostJson(const string path, const string json)
    char result[];
    string resHeaders = "";
    ResetLastError();
-   int status = WebRequest("POST", url, headers, 5000, data, result, resHeaders);
+   int status = WebRequest("POST", url, headers, ANSWER_MS, data, result, resHeaders);
    if(status >= 200 && status < 300)
    {
       if(g_failing) Print("MenoChartsBridge: connected to Meno Charts again.");

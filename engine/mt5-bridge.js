@@ -120,7 +120,7 @@ export function ingestBridgeBars(db, { symbol, tf = "1h", bars, broker = "MT5 Lo
     1,
   );
   const known = Number.isFinite(utcOffset) ? reportedByBars(db, venue, utcOffset, normalized.at(-1).time, tf) : null;
-  const refined = tf === "1h" && refill ? refineClock(db, venue) : null;
+  const refined = tf === "1h" && refill ? refineClock(db, venue, hash) : null;
   settleTimes(db, user, venue, clean, { clock: getClock(db, venue), changed: known?.changed || refined?.changed, first: known?.first });
   const latest = db.readCandles(hash, { limit: 1 }).at(-1);
   if (latest) {

@@ -273,15 +273,24 @@ export function createV1Handler({ db, stateDb, wsServer, streamHub, bridgeContro
       return true;
     }
 
+    // Take in what a refused bridge is sending before answering: closing the connection halfway looks to it
+    // as if nobody was there, and it would keep trying instead of showing the reason.
+    const readBridgeBody = async (limit) => {
+      try { checkBridgeAuth(); } catch (error) {
+        let size = 0;
+        for await (const part of req) if ((size += part.length) > limit) break;
+        throw error;
+      }
+      return readBody(req, limit);
+    };
+
     if (pathname === "/api/v1/bridge/bars" && req.method === "POST") {
-      checkBridgeAuth();
-      send(res, 201, ingestBridgeBars(db, await readBody(req, 25e6), streamHub, user));
+      send(res, 201, ingestBridgeBars(db, await readBridgeBody(25e6), streamHub, user));
       return true;
     }
 
     if (pathname === "/api/v1/bridge/tick" && req.method === "POST") {
-      checkBridgeAuth();
-      send(res, 200, ingestBridgeTick(db, wsServer, await readBody(req, 32e3), streamHub, user));
+      send(res, 200, ingestBridgeTick(db, wsServer, await readBridgeBody(32e3), streamHub, user));
       return true;
     }
 

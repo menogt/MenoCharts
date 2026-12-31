@@ -32,9 +32,10 @@ export function describeClock(clock) {
 
 // ---------- what is known about each broker ----------
 
-const memory = new WeakMap(); // db -> { clocks: Map(venue -> clock), pending: Map(venue|symbol -> first tick) }
+// db -> { clocks: Map(venue -> clock), pending: Map(venue|symbol -> first tick), opens: Map(dataset -> times) }
+const memory = new WeakMap();
 function known(db) {
-  if (!memory.has(db)) memory.set(db, { clocks: new Map(), pending: new Map() });
+  if (!memory.has(db)) memory.set(db, { clocks: new Map(), pending: new Map(), opens: new Map() });
   return memory.get(db);
 }
 
@@ -56,20 +57,22 @@ export function getClock(db, venue) {
 const CURRENCIES = "USD|EUR|GBP|JPY|CHF|AUD|NZD|CAD|SEK|NOK|DKK|SGD|HKD|CNH|MXN|ZAR|TRY|PLN|HUF|CZK";
 const NEW_YORK_WEEK = new RegExp(`^MT5:(?:(?:${CURRENCIES}|XAU|XAG)(?:${CURRENCIES})|GOLD|SILVER)`);
 
-// The broker time of each week's first 1h bar, per forex or metals symbol of this broker. They all share
-// one clock, so two symbols with a good part of a year are enough.
-function weeklyOpens(db, venue) {
-  const out = [];
-  let long = 0;
-  for (const row of db.listFeedsById("mt5-bridge")) {
-    if (row.venue !== venue || row.tf !== "1h" || !NEW_YORK_WEEK.test(row.symbol)) continue;
-    const bars = db.readCandles(row.datasetHash, { limit: 7000 }), opens = [];
-    for (let i = 1; i < bars.length; i++) {
-      const gap = bars[i].time - bars[i - 1].time;
-      if (gap >= 40 * HOUR && gap <= 80 * HOUR) opens.push(bars[i].time);
-    }
-    if (opens.length) out.push(opens);
-    if (opens.length >= 35 && ++long === 2) break;
+// The broker time of each week's first 1h bar in the last 60 weeks, per forex or metals symbol of this broker.
+// They all share one clock, so ENOUGH of them will do. With many symbols attached, history arrives for all of
+// them at once: each is looked up once, and again only when it was the one that got new bars (`pushed`).
+const ENOUGH = 70;
+function weeklyOpens(db, venue, nowSec, pushed) {
+  const { opens } = known(db), out = [];
+  const rows = db.listFeedsById("mt5-bridge").filter((r) => r.venue === venue && r.tf === "1h" && NEW_YORK_WEEK.test(r.symbol));
+  const first = (r) => (pushed ? Number(r.datasetHash === pushed) : db.countCandles(r.datasetHash));
+  rows.sort((a, b) => first(b) - first(a));
+  let total = 0;
+  for (const { datasetHash } of rows) {
+    if (datasetHash === pushed || !opens.has(datasetHash))
+      opens.set(datasetHash, db.barsAfterGap(datasetHash, { after: nowSec - 60 * WEEK, min: 40 * HOUR, max: 80 * HOUR }));
+    const times = opens.get(datasetHash);
+    if (times.length) out.push(times);
+    if ((total += times.length) >= ENOUGH) break;
   }
   return out;
 }
@@ -89,13 +92,14 @@ function score(clock, opens) {
   return total;
 }
 
-export function inferClock(offset, nowSec, opens = []) {
+// `known` is the summer time rule to keep unless the weeks speak for another one.
+export function inferClock(offset, nowSec, opens = [], known = "") {
   const candidates = RULES.map((dst) => ({ base: offset - (isSummer(dst, nowSec) ? HOUR : 0), dst }));
   const [none, us, eu] = candidates;
   // Without evidence: UTC+2/+3 is nearly always the forex "New York close" clock, UTC+1/+2 is Europe.
-  const usual = us.base === 2 * HOUR ? us
+  const usual = candidates.find((c) => c.dst === known) || (us.base === 2 * HOUR ? us
     : eu.base === HOUR || (eu.base === 0 && offset === HOUR) ? eu
-      : none;
+      : none);
   let best = usual, bestScore = score(usual, opens);
   for (const c of candidates) {
     const s = score(c, opens);
@@ -111,7 +115,7 @@ export function setOffset(db, venue, offset, nowSec = Date.now() / 1000) {
   if (!venue || !db?.setMeta || !Number.isFinite(offset) || Math.abs(offset) > MAX_OFFSET) return { clock: prev, changed: false, first: false };
   // A server may change its clock some hours before or after the rule says, while the market is closed.
   if (prev && [0, -SWITCH_SLACK, SWITCH_SLACK].some((s) => offsetAt(prev, nowSec + s) === offset)) return { clock: prev, changed: false, first: false };
-  return store(db, venue, prev, inferClock(offset, nowSec, weeklyOpens(db, venue)));
+  return store(db, venue, prev, inferClock(offset, nowSec, weeklyOpens(db, venue, nowSec)));
 }
 
 function store(db, venue, prev, clock) {
@@ -121,11 +125,11 @@ function store(db, venue, prev, clock) {
   return { clock, changed: true, first: !prev };
 }
 
-// New 1h history can settle which summer time a broker follows.
-export function refineClock(db, venue, nowSec = Date.now() / 1000) {
+// New 1h history (of the dataset `pushed`) can settle which summer time a broker follows.
+export function refineClock(db, venue, pushed, nowSec = Date.now() / 1000) {
   const prev = getClock(db, venue);
   if (!prev) return { clock: null, changed: false, first: false };
-  return store(db, venue, prev, inferClock(offsetAt(prev, nowSec), nowSec, weeklyOpens(db, venue)));
+  return store(db, venue, prev, inferClock(offsetAt(prev, nowSec), nowSec, weeklyOpens(db, venue, nowSec, pushed), prev.dst));
 }
 
 // MetaTrader works out the offset it reports from this PC's clock and its last contact with the broker, so

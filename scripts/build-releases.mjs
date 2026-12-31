@@ -189,6 +189,36 @@ export function generateLauncherCs({ appTitle, dataFolder, mutexName, version, d
   return cs;
 }
 
+// The uninstaller holds no paths: a batch file can't carry every folder name safely. It works on the folder it
+// is in, and only if that is really the app's. Its last line keeps working after the file itself is deleted.
+export function uninstallScript({ appTitle, installFolder, exeName, uninstallKey }) {
+  // Stop what runs from this folder (and the MT5 bridge script in it), then remove the shortcuts. Plain .NET
+  // calls, because loading PowerShell's modules can take many seconds.
+  const work = "$d = $env:MENO_DIR + '\\'; " +
+    "foreach ($p in ([wmisearcher]'SELECT ProcessId, Name, ExecutablePath, CommandLine FROM Win32_Process').Get()) { " +
+    "if (([string]$p.ExecutablePath).StartsWith($d, 'OrdinalIgnoreCase') -or " +
+    "(([string]$p.Name) -like 'python*' -and ([string]$p.CommandLine).IndexOf($d, [StringComparison]::OrdinalIgnoreCase) -ge 0)) " +
+    "{ try { [Diagnostics.Process]::GetProcessById($p.ProcessId).Kill() } catch { } } } " +
+    "foreach ($f in 'Programs', 'DesktopDirectory') " +
+    `{ try { [IO.File]::Delete([IO.Path]::Combine([Environment]::GetFolderPath($f), '${appTitle}.lnk')) } catch { } }`;
+  return [
+    "@echo off",
+    'set "MENO_DIR=%~dp0"',
+    'set "MENO_DIR=%MENO_DIR:~0,-1%"',
+    'for %%I in ("%MENO_DIR%") do if /i not "%%~nxI"=="' + installFolder + '" goto wrong',
+    `if not exist "%MENO_DIR%\\${exeName}" goto wrong`,
+    // Not after a setlocal: that would bring the old folder back at the end, and a folder in use can't be removed.
+    'cd /d "%TEMP%"',
+    `powershell -NoProfile -NonInteractive -Command "${work}" >nul 2>&1`,
+    `reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${uninstallKey}" /f >nul 2>&1`,
+    '(goto) 2>nul & for /L %%I in (1,1,20) do @if exist "%MENO_DIR%\\" (rmdir /s /q "%MENO_DIR%" 2>nul & if exist "%MENO_DIR%\\" ping -n 2 127.0.0.1 >nul)',
+    ":wrong",
+    `echo This only works in the folder where ${appTitle} is installed.`,
+    "exit /b 1",
+    "",
+  ].join("\r\n");
+}
+
 export function generateInstallerCs({ appTitle, installFolder, dataFolder, uninstallKey, defaultPort, exeName, version }) {
   return `using System;
 using System.Diagnostics;
@@ -312,7 +342,7 @@ internal static class SetupProgram
             string desktop = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), ${JSON.stringify(appTitle + ".lnk")});
             CreateShortcut(startMenu, exePath, targetDir);
             CreateShortcut(desktop, exePath, targetDir);
-            RegisterUninstallEntry(targetDir, exePath, startMenu, desktop);
+            RegisterUninstallEntry(targetDir, exePath);
             try { SHChangeNotify(0x08000000u, 0x0000u, IntPtr.Zero, IntPtr.Zero); } catch { }
         }
         finally
@@ -399,25 +429,12 @@ internal static class SetupProgram
         catch { }
     }
 
-    private static string EscapeCmdPath(string p)
-    {
-        return (p ?? "").Replace("%", "%%");
-    }
-
-    private static void RegisterUninstallEntry(string targetDir, string exePath, string startMenu, string desktop)
+    private static void RegisterUninstallEntry(string targetDir, string exePath)
     {
         try
         {
             string uninstPath = Path.Combine(targetDir, "uninstall.cmd");
-            string script = "@echo off\\r\\n" +
-                "cd /d \\"%TEMP%\\"\\r\\n" +
-                "taskkill /F /T /IM \\"" + EscapeCmdPath(Path.GetFileName(exePath)) + "\\" >nul 2>&1\\r\\n" +
-                "del /F /Q \\"" + EscapeCmdPath(startMenu) + "\\" >nul 2>&1\\r\\n" +
-                "del /F /Q \\"" + EscapeCmdPath(desktop) + "\\" >nul 2>&1\\r\\n" +
-                "reg delete \\"HKCU\\\\Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\" + UninstallKey + "\\" /f >nul 2>&1\\r\\n" +
-                // cmd has no \\" escape: with these quotes it drops the outer pair and keeps the path's own.
-                "start \\"\\" /b cmd /c \\"ping -n 3 127.0.0.1 >nul & rmdir /s /q \\"" + EscapeCmdPath(targetDir) + "\\"\\"\\r\\n";
-            File.WriteAllText(uninstPath, script);
+            File.WriteAllText(uninstPath, ${JSON.stringify(uninstallScript({ appTitle, installFolder, exeName, uninstallKey }))});
 
             // Versions up to 1.6.3 wrote this under a garbled name, where Windows never looked.
             Registry.CurrentUser.DeleteSubKeyTree("SoftwareMicrosoftWindowsCurrentVersionUninstall" + UninstallKey, false);
@@ -430,7 +447,8 @@ internal static class SetupProgram
                 key.SetValue("DisplayIcon", exePath + ",0");
                 key.SetValue("InstallLocation", targetDir);
                 key.SetValue("URLInfoAbout", "https://menopixels.studio");
-                key.SetValue("UninstallString", "cmd.exe /c \\"" + uninstPath + "\\"");
+                // cmd drops the outer pair of quotes and keeps the path's own, whatever is in it.
+                key.SetValue("UninstallString", "cmd.exe /c \\"\\"" + uninstPath + "\\"\\"");
                 key.SetValue("NoModify", 1, RegistryValueKind.DWord);
                 key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
             }
@@ -661,6 +679,25 @@ function buildDesktopEdition({
   return { desktopDir, portableZip, setupExe };
 }
 
+// How the web package starts. Settings in the real environment win over the .env file.
+export const webStarter = (version) => `import os from "node:os";
+import path from "node:path";
+
+try {
+  process.loadEnvFile(path.join(import.meta.dirname, ".env"));
+} catch (error) {
+  if (error.code !== "ENOENT") throw error;
+}
+process.env.MENO_WEB_MODE ||= "1";
+process.env.HOST ||= "0.0.0.0";
+process.env.PORT ||= "3000";
+process.env.QT_DATA_DIR ||= path.join(os.tmpdir(), "meno-charts-web-cache");
+
+const { start } = await import("./server.js");
+const { port } = await start(Number(process.env.PORT));
+console.log(\`Meno Charts Standard Web Edition (\${${JSON.stringify(version)}}) listening on \${process.env.HOST}:\${port}\`);
+`;
+
 function buildWebEdition() {
   const webDir = path.join(DIST, "meno-charts-standard-web");
   fs.rmSync(webDir, { recursive: true, force: true });
@@ -686,21 +723,7 @@ function buildWebEdition() {
   };
   fs.writeFileSync(path.join(webDir, "package.json"), JSON.stringify(webPkg, null, 2));
 
-  fs.writeFileSync(
-    path.join(webDir, "start-web.js"),
-    `import os from "node:os";
-import path from "node:path";
-
-process.env.MENO_WEB_MODE ||= "1";
-process.env.HOST ||= "0.0.0.0";
-process.env.PORT ||= "3000";
-process.env.QT_DATA_DIR ||= path.join(os.tmpdir(), "meno-charts-web-cache");
-
-const { start } = await import("./server.js");
-const { port } = await start(Number(process.env.PORT));
-console.log(\`Meno Charts Standard Web Edition (\${${JSON.stringify(VERSION)}}) listening on \${process.env.HOST}:\${port}\`);
-`,
-  );
+  fs.writeFileSync(path.join(webDir, "start-web.js"), webStarter(VERSION));
 
   fs.writeFileSync(
     path.join(webDir, "Dockerfile"),
@@ -744,6 +767,7 @@ CMD ["node", "start-web.js"]
   fs.writeFileSync(
     path.join(webDir, ".env.example"),
     `# Meno Charts Standard Web Edition environment variables
+# Copy this file to .env: start-web.js reads it. With Docker: docker run --env-file .env
 MENO_WEB_MODE=1
 # Set MENO_SAFE_WEB_FEEDS=1 on public servers to disable Yahoo/Nasdaq/ForexFactory scraping
 MENO_SAFE_WEB_FEEDS=1
@@ -752,6 +776,7 @@ PORT=3000
 
 # How many proxies of yours are in front of this server (Nginx, Caddy, a tunnel). Remove it without one:
 # visitors could then pretend to be someone else and get around the request limit.
+# Nginx needs a setting for this, see DEPLOY-WEB.md.
 TRUST_PROXY=1
 # Behind Cloudflare, when the server can't be reached any other way:
 # CLIENT_IP_HEADER=cf-connecting-ip
@@ -778,6 +803,22 @@ ALLOWED_ORIGINS=https://charts.menopixels.studio
 - \`MENO_WEB_MODE=1\` isolates visitor state to browser \`localStorage\` and disables host writes / custom JS execution.
 - Set \`MENO_SAFE_WEB_FEEDS=1\` (enabled in Docker/Render templates) on public websites to disable third-party scraped feeds.
 - \`TRUST_PROXY\` is the number of proxies you run in front of this server. Requests are limited per visitor, by the address your proxy saw. See the environment variables in \`docs/FULL-DOCUMENTATION.md\`.
+- Settings go in the environment or in a \`.env\` file next to \`start-web.js\` (copy \`.env.example\`).
+
+## Behind Nginx
+
+Nginx passes on whatever \`X-Forwarded-For\` a visitor sends unless it is told to add the address it saw. Without the last line, visitors can get around the request limit, and honest ones share a single limit.
+
+\`\`\`nginx
+location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host \$host;
+    proxy_set_header Upgrade \$http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+}
+\`\`\`
 `,
   );
 
