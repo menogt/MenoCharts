@@ -61,6 +61,9 @@ export class DrawingHistory {
     stack.redo.length = 0;
   }
 
+  // Undo restores a whole list, which would take back what another window has drawn since.
+  forget(symbol) { this.bySymbol.delete(symbol); }
+
   available(symbol, direction) { return !!this.bySymbol.get(symbol)?.[direction]?.length; }
 
   step(symbol, direction) {

@@ -7,6 +7,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { DATA_DIR } from "../lib/store.js";
+import { applyOps, touchesWorkspace, validateOps } from "../public/lib/state-sync.js";
+
+const HEX = /^#[a-f0-9]{6}$/i;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 export class StateDb {
   constructor({ dataDir = DATA_DIR, dbPath = null } = {}) {
@@ -72,6 +76,7 @@ export class StateDb {
       getMeta: this.db.prepare("SELECT value FROM state_meta WHERE key = ?"),
       setMeta: this.db.prepare("INSERT OR REPLACE INTO state_meta (key, value) VALUES (?, ?)"),
       allState: this.db.prepare("SELECT key, value_json FROM state_kv"),
+      getStateKey: this.db.prepare("SELECT value_json FROM state_kv WHERE key = ?"),
       upsertState: this.db.prepare(`
         INSERT INTO state_kv (key, value_json, updated_at)
         VALUES (?, ?, ?)
@@ -155,6 +160,38 @@ export class StateDb {
     return { ok: true };
   }
 
+  /**
+   * Apply small edits (public/lib/state-sync.js) so windows only save what they changed.
+   * `workspace` is the workspace the window was in when it last matched this state. If another window has
+   * since switched workspaces, edits to what's on screen would land in the wrong one: refuse with a 409.
+   */
+  applyStateOps(ops, { workspace, sanitize = (s) => s } = {}) {
+    validateOps(ops);
+    const read = (key) => {
+      try { return JSON.parse(this._stmts.getStateKey.get(key)?.value_json ?? "null") ?? undefined; } catch { return undefined; }
+    };
+    const now = Date.now();
+    this._inTransaction(() => {
+      const stored = read("activeWorkspace") ?? null;
+      if (workspace !== undefined && (workspace ?? null) !== stored && touchesWorkspace(ops)) {
+        throw Object.assign(new Error("Another window opened a different workspace."), { status: 409, workspace: stored });
+      }
+      const slice = {};
+      const keys = new Set(ops.map((op) => op.path[0]));
+      for (const key of keys) {
+        const value = read(key);
+        if (value !== undefined) slice[key] = value;
+      }
+      applyOps(slice, ops);
+      const clean = sanitize(slice);
+      for (const key of keys) {
+        if (clean[key] === undefined) this._stmts.deleteState.run(key);
+        else this._stmts.upsertState.run(key, JSON.stringify(clean[key]), now);
+      }
+    });
+    return { ok: true };
+  }
+
   listTemplates() {
     return this._stmts.listTemplates.all().map((row) => ({
       id: row.id,
@@ -211,13 +248,22 @@ export class StateDb {
       throw Object.assign(new Error("Style must be an object."), { status: 400 });
     }
     const clean = {
-      ...(typeof style.color === "string" && /^#[a-f0-9]{6}$/i.test(style.color) ? { color: style.color } : {}),
+      ...Object.fromEntries(["color", "fillColor", "textColor"].filter((k) => HEX.test(style[k])).map((k) => [k, style[k]])),
+      ...(Number.isFinite(style.opacity) ? { opacity: clamp(style.opacity, 0.1, 1) } : {}),
+      ...(Number.isFinite(style.fillOpacity) ? { fillOpacity: clamp(style.fillOpacity, 0, 0.85) } : {}),
+      ...(Number.isFinite(style.fontSize) ? { fontSize: clamp(style.fontSize, 9, 28) } : {}),
+      ...(typeof style.bold === "boolean" ? { bold: style.bold } : {}),
       ...(Number.isFinite(Number(style.width)) ? { width: Math.max(1, Math.min(12, Number(style.width))) } : {}),
       ...(["solid", "dashed", "dotted"].includes(style.lineStyle) ? { lineStyle: style.lineStyle } : {}),
       ...(typeof style.extendLeft === "boolean" ? { extendLeft: style.extendLeft } : {}),
       ...(typeof style.extendRight === "boolean" ? { extendRight: style.extendRight } : {}),
       ...(Array.isArray(style.levels) && style.levels.length ? { levels: style.levels.filter(Number.isFinite).slice(0, 24) } : {}),
+      ...(["multi", "single"].includes(style.fibColorMode) ? { fibColorMode: style.fibColorMode } : {}),
+      ...(typeof style.fibBackground === "boolean" ? { fibBackground: style.fibBackground } : {}),
     };
+    const levelColors = Object.entries(style.levelColors && typeof style.levelColors === "object" ? style.levelColors : {})
+      .filter(([level, color]) => level.trim() && Number.isFinite(Number(level)) && HEX.test(color)).slice(0, 24);
+    if (levelColors.length) clean.levelColors = Object.fromEntries(levelColors);
     const now = Date.now();
     const presetId = id && /^[a-z0-9_-]{4,40}$/i.test(String(id)) ? String(id) : `dpr_${randomBytes(6).toString("hex")}`;
     this._stmts.upsertPreset.run(presetId, cleanName, JSON.stringify(clean), now);

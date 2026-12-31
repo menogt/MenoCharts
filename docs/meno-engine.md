@@ -28,10 +28,11 @@ All write requests (`POST`, `PUT`, `PATCH`, `DELETE`) require the `x-qt: 1` head
 | `/api/v1/providers/routing` | `PUT` | Update market routing (`forex`, `spotMetals`, `usStocks`, `crypto`, `perpetual`) and/or OANDA credentials. |
 | `/api/v1/providers/:id/test` | `POST` | Run live connection probe for provider `:id`. |
 | `/api/v1/orderbook` | `GET` | Normalized L2 Depth of Market snapshot (`symbol`, `depth`) for public crypto feeds (Binance spot/futures, Bybit, Coinbase) with spread, spread bps, cumulative depth, and imbalance %. |
-| `/api/v1/state` | `GET` / `PUT` | Read or merge-patch user state slices in `meno-state.db`. |
+| `/api/v1/state` | `GET` / `PUT` | Read user state, or replace whole top-level slices, in `meno-state.db`. |
+| `/api/v1/state` | `PATCH` | Save small edits so several open windows don't overwrite each other: `{ ops: [{ path, value \| remove \| order }], workspace }` (format in `public/lib/state-sync.js`). Returns `409` with the current `workspace` if another window has opened a different one. |
 | `/api/v1/templates` | `GET` / `POST` | List or save named Indicator Templates (`{ name, indicators }`). |
 | `/api/v1/templates/:id` | `DELETE` | Delete a saved Indicator Template. |
-| `/api/v1/drawing-presets` | `GET` / `POST` | List or save reusable Drawing Style Presets (`color`, `width`, `lineStyle`, `extendLeft`, `extendRight`, `levels`). |
+| `/api/v1/drawing-presets` | `GET` / `POST` | List or save reusable Drawing Style Presets (`color`, `width`, `lineStyle`, `opacity`, `fillColor`, `fillOpacity`, `textColor`, `fontSize`, `bold`, `extendLeft`, `extendRight`, `levels`, `levelColors`, `fibColorMode`, `fibBackground`). |
 | `/api/v1/drawing-presets/:id` | `DELETE` | Delete a saved Drawing Style Preset. |
 | `/api/v1/alerts` | `GET` / `POST` | List or create SQLite-backed price/indicator/drawing/watchlist alerts. |
 | `/api/v1/alerts/:id` | `PATCH` / `DELETE` | Update or remove an alert. |
@@ -54,7 +55,7 @@ One zero-dependency RFC 6455 WebSocket per browser tab serves up to 16 simultane
 - **Server frames:**
   - `{ "type": "subscribed", "key", "streamable", "feed", "session" }`
   - `{ "type": "bar", "key", "feed", "bar": { time, open, high, low, close, volume }, "bid?", "ask?", "closed", "serverTime" }`
-  - `{ "type": "status", "key", "state": "live" | "reconnecting" | "polling-fallback" }`
+  - `{ "type": "status", "key", "state": "live" | "reconnecting" | "polling-fallback" }` (during `polling-fallback` the engine keeps retrying about once a minute)
   - `{ "type": "alert", "event": { ... } }` (broadcast whenever a server-side alert fires)
 
 ---

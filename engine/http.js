@@ -103,6 +103,16 @@ export function createV1Handler({ db, stateDb, wsServer, streamHub, bridgeContro
         send(res, 200, sanitizeStateForEdition(stateDb.patchState(patch)));
         return true;
       }
+      if (req.method === "PATCH") {
+        const { ops, workspace } = await readBody(req, 20e6);
+        try {
+          send(res, 200, stateDb.applyStateOps(ops, { workspace, sanitize: sanitizeStateForEdition }));
+        } catch (e) {
+          if (e.status !== 409) throw e;
+          send(res, 409, { error: e.message, workspace: e.workspace });
+        }
+        return true;
+      }
     }
 
     if (pathname === "/api/v1/templates") {

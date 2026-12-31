@@ -2073,6 +2073,20 @@ export function initPanels(app) {
     if (bottomTab === "paper" && !bottomEl.classList.contains("collapsed"))
       renderPaper();
   };
+  // Another window saved something this one shows.
+  P.onStateSync = (changed) => {
+    if (changed.has("watchlists")) {
+      if (!app.state.watchlists[app.state.activeWatchlist]) app.state.activeWatchlist = Object.keys(app.state.watchlists)[0];
+      const names = [...document.querySelectorAll("#wlSel option")].slice(1).map((o) => o.textContent);
+      if (sideTab === "watchlist") {
+        if (names.join("\n") === Object.keys(app.state.watchlists).join("\n")) drawRows();
+        else renderWatchlist();
+      }
+    }
+    if (bottomEl.classList.contains("collapsed")) return;
+    if (bottomTab === "paper" && changed.has("paper")) renderPaper();
+    if (bottomTab === "journal" && changed.has("replaySessions")) renderReplayJournal();
+  };
   P.onAlertFired = () => {
     if (sideTab === "alerts") renderAlerts();
   };

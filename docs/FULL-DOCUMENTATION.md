@@ -211,7 +211,7 @@ Optional auth token: set `MENO_BRIDGE_TOKEN=secret` on the server and pass `x-me
 See also [docs/meno-engine.md](meno-engine.md) for concise schema payloads:
 - `GET /api/v1/health`, `GET /api/v1/candles`, `GET /api/v1/sessions`, `GET /api/v1/orderbook`
 - `GET /api/v1/providers`, `PUT /api/v1/providers/routing`, `POST /api/v1/providers/:id/test`
-- `GET/PUT /api/v1/state`, `GET/POST/DELETE /api/v1/templates`, `GET/POST/DELETE /api/v1/drawing-presets`
+- `GET/PUT/PATCH /api/v1/state`, `GET/POST/DELETE /api/v1/templates`, `GET/POST/DELETE /api/v1/drawing-presets`
 - `GET/POST/PATCH/DELETE /api/v1/alerts`, `GET /api/v1/alerts/log`, `POST /api/v1/alerts/check`
 - `POST /api/v1/backtest/optimize`, `POST /api/v1/backtest/portfolio`
 - `GET /api/v1/bridge/symbols`, `POST /api/v1/bridge/bars`, `POST /api/v1/bridge/tick`

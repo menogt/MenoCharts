@@ -84,7 +84,7 @@ export function ingestBridgeBars(db, { symbol, tf = "1h", bars, broker = "MT5 Lo
   );
   const latest = saved.candles.at(-1);
   if (latest) {
-    streamHub?.publishBridgeBar?.(clean, tf, feed, latest);
+    streamHub?.publishBridgeBar?.(clean, tf, feed, latest, { history: true });
   }
   return {
     ok: true,

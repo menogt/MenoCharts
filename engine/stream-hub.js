@@ -4,8 +4,9 @@
 
 import * as providers from "../lib/providers.js";
 import * as feeds from "../lib/feeds.js";
-import { parseTf, bucketStart } from "../public/lib/series.js";
+import { parseTf, bucketStart, nativeBase, resample } from "../public/lib/series.js";
 import { isLimitedTest } from "./web-security.js";
+import { datasetHash } from "./db.js";
 import {
   ROUTES,
   canChooseSpotMetalFeed,
@@ -28,6 +29,10 @@ const METALS = {
 const SIGNALR_SEP = "\x1e";
 const PERSIST_INTERVAL_MS = 5000;
 const IDLE_CLOSE_MS = 10000;
+const FAST_RETRIES = 6;
+const SLOW_RETRY_MS = 60000; // keep trying after an outage, however long it lasts
+const STALE_MS = 180000; // a socket can die silently (sleep, Wi-Fi change) and never report a close
+const FOLD_SOURCE_MS = 10000;
 
 export async function resolveStreamSpec(rawSymbol, tf, providerOverride) {
   const tfInfo = parseTf(tf);
@@ -189,8 +194,12 @@ class UpstreamChannel {
     this._reconnectTimer = null;
     this._pingTimer = null;
     this._idleTimer = null;
+    this._staleTimer = null;
+    this._lastMessageMs = 0;
+    this.state = "connecting";
     this._lastPersistMs = 0;
     this._currentBar = null; // used by tick-aggregated streams (Biquote)
+    this._fold = null; // MT5 only: this bar's finished part, rebuilt from stored lower-timeframe bars
     this._connect();
   }
 
@@ -198,6 +207,14 @@ class UpstreamChannel {
     clearTimeout(this._idleTimer);
     this._idleTimer = null;
     this.subscribers.add(sub);
+    if (this.spec.kind !== "mt5") {
+      // The upstream may be down. Say so, or the chart waits for ticks that aren't coming, and use the
+      // new subscriber (a page reload, say) as a reason to try again right away.
+      if (this.state === "reconnecting" || this.state === "polling-fallback") {
+        sub.client.sendJson({ type: "status", key: sub.key, state: this.state });
+      }
+      if (!this.ws && (this.state === "polling-fallback" || !this._reconnectTimer)) this._connect();
+    }
     if (this._currentBar) {
       sub.client.sendJson({
         type: "bar",
@@ -273,6 +290,7 @@ class UpstreamChannel {
   }
 
   _emitStatus(state, reason = null) {
+    this.state = state;
     for (const sub of this.subscribers) {
       sub.client.sendJson({ type: "status", key: sub.key, state, ...(reason ? { reason } : {}) });
     }
@@ -280,6 +298,9 @@ class UpstreamChannel {
 
   _connect() {
     if (this.closed) return;
+    clearTimeout(this._reconnectTimer);
+    this._reconnectTimer = null;
+    this._dropSocket();
     if (this.spec.kind === "mt5") {
       this._emitStatus("live");
       return;
@@ -310,6 +331,13 @@ class UpstreamChannel {
       return;
     }
     this.ws = ws;
+    this._lastMessageMs = Date.now();
+    this._staleTimer = setInterval(() => {
+      if (this.ws !== ws || Date.now() - this._lastMessageMs < STALE_MS) return;
+      this._dropSocket();
+      this._scheduleReconnect();
+    }, 30000);
+    this._staleTimer.unref?.();
 
     ws.onopen = () => {
       if (this.closed || this.ws !== ws) return;
@@ -338,6 +366,7 @@ class UpstreamChannel {
 
     ws.onmessage = (ev) => {
       if (this.closed || this.ws !== ws) return;
+      this._lastMessageMs = Date.now();
       const raw = typeof ev.data === "string" ? ev.data : String(ev.data || "");
       this._handleUpstreamMessage(raw, ws);
     };
@@ -347,12 +376,19 @@ class UpstreamChannel {
     };
 
     ws.onclose = () => {
-      clearInterval(this._pingTimer);
-      this._pingTimer = null;
       if (this.closed || this.ws !== ws) return;
-      this.ws = null;
+      this._dropSocket();
       this._scheduleReconnect();
     };
+  }
+
+  _dropSocket() {
+    clearInterval(this._pingTimer);
+    clearInterval(this._staleTimer);
+    this._pingTimer = this._staleTimer = null;
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) try { ws.close(); } catch { /* already gone */ }
   }
 
   _seedCurrentBarFromDb() {
@@ -442,7 +478,10 @@ class UpstreamChannel {
 
     if (this.spec.kind === "deriv") {
       if (msg?.error) {
-        this._emitStatus("polling-fallback", msg.error.message || "Deriv stream unavailable");
+        // For example a closed market: poll meanwhile, and ask again later.
+        this._dropSocket();
+        this.reconnectAttempts = FAST_RETRIES;
+        this._scheduleReconnect(msg.error.message || "Deriv stream unavailable");
         return;
       }
       const o = msg?.ohlc;
@@ -463,15 +502,14 @@ class UpstreamChannel {
     }
   }
 
-  _scheduleReconnect() {
-    if (this.closed || !this.subscribers.size) return;
+  _scheduleReconnect(reason = "Live stream unavailable; using HTTP polling") {
+    if (this.closed) return;
     this.reconnectAttempts++;
-    if (this.reconnectAttempts > 6) {
-      this._emitStatus("polling-fallback", "Live stream unavailable; using HTTP polling");
-      return;
-    }
-    this._emitStatus("reconnecting");
-    const delay = Math.min(30000, 1000 * 2 ** (this.reconnectAttempts - 1));
+    const slow = this.reconnectAttempts > FAST_RETRIES;
+    if (slow) this._emitStatus("polling-fallback", reason);
+    else this._emitStatus("reconnecting");
+    const delay = slow ? SLOW_RETRY_MS : Math.min(30000, 1000 * 2 ** (this.reconnectAttempts - 1));
+    clearTimeout(this._reconnectTimer);
     this._reconnectTimer = setTimeout(() => this._connect(), delay);
     this._reconnectTimer.unref?.();
   }
@@ -480,12 +518,8 @@ class UpstreamChannel {
     this.closed = true;
     clearTimeout(this._reconnectTimer);
     clearTimeout(this._idleTimer);
-    clearInterval(this._pingTimer);
-    this._reconnectTimer = this._idleTimer = this._pingTimer = null;
-    if (this.ws) {
-      try { this.ws.close(); } catch { /* ignore */ }
-      this.ws = null;
-    }
+    this._reconnectTimer = this._idleTimer = null;
+    this._dropSocket();
     this.subscribers.clear();
   }
 }
@@ -612,30 +646,39 @@ export class StreamHub {
       // Only fold into higher TF if that higher TF isn't directly stored as a separate native dataset
       const stored = this.db?.listSymbolFeeds?.(`MT5:${cleanSymbol}`, "mt5-bridge") || [];
       if (stored.some((r) => r.tf === targetTf)) continue;
-      const bucket = bucketStart(bar.time, targetTf);
-      const prev = ch._currentBar;
-      const folded = prev && prev.time === bucket
-        ? {
-            time: bucket,
-            open: prev.open,
-            high: Math.max(prev.high, bar.high),
-            low: Math.min(prev.low, bar.low),
-            close: bar.close,
-            volume: (prev.volume || 0) + (bar.volume || 0),
-          }
-        : {
-            time: bucket,
-            open: bar.open,
-            high: bar.high,
-            low: bar.low,
-            close: bar.close,
-            volume: bar.volume || 0,
-          };
-      ch.pushExternalBar(folded, {
+      const folded = this._foldBridgeBar(ch, tf, srcSec, feed, bar, extra.history);
+      if (folded) ch.pushExternalBar(folded, {
         ...extra,
         feed: { ...feed, tf: targetTf },
       });
     }
+  }
+
+  // The forming higher-timeframe bar: stored bars since it opened, plus the lower-timeframe bar that is
+  // still forming. That one arrives again with every tick, so it must replace itself, not add up.
+  _foldBridgeBar(ch, tf, srcSec, feed, bar, history = false) {
+    const targetTf = ch.spec.tf;
+    if (nativeBase(targetTf, [tf]) !== tf) return null; // 5m bars can't build a 7m bar
+    // A bridge usually sends several timeframes per tick. Follow the largest, as /api/v1/candles does.
+    const now = Date.now();
+    const f = ch._fold;
+    if (f && f.srcSec > srcSec && now - f.at < FOLD_SOURCE_MS) return null;
+    const bucket = bucketStart(bar.time, targetTf);
+    if (history || !f || f.srcSec !== srcSec || f.bucket !== bucket || f.barTime !== bar.time) {
+      const stored = this.db ? this.db.readCandles(datasetHash(feed), { after: bucket, before: bar.time, limit: 50_000 }) : [];
+      const done = resample(stored.filter((b) => b.time < bar.time), targetTf).at(-1) || null;
+      ch._fold = { srcSec, bucket, barTime: bar.time, done };
+    }
+    ch._fold.at = now;
+    const { done } = ch._fold;
+    return {
+      time: bucket,
+      open: done ? done.open : bar.open,
+      high: done ? Math.max(done.high, bar.high) : bar.high,
+      low: done ? Math.min(done.low, bar.low) : bar.low,
+      close: bar.close,
+      volume: (done?.volume || 0) + (bar.volume || 0),
+    };
   }
 
   unsubscribe(client, key) {

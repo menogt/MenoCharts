@@ -1990,7 +1990,16 @@ export class ChartPane {
       return;
     }
     if (ev.type === "status") {
-      this.streamLive = ev.state === "live";
+      const live = ev.state === "live";
+      const changed = live !== Boolean(this.streamLive);
+      this.streamLive = live;
+      // The waiting poll may be a minute away. Without the stream, prices would sit still until then;
+      // with the stream back, bars missed in between would.
+      if (changed && this.liveTimer) {
+        clearTimeout(this.liveTimer);
+        this.liveTimer = setTimeout(() => this.poll(session), 1000);
+        this.liveTimer.unref?.();
+      }
       return;
     }
     if (ev.type !== "bar" || !ev.bar) return;
@@ -2052,6 +2061,8 @@ export class ChartPane {
 
   async poll(session) {
     if (!this.isCurrentFeed(session)) return;
+    clearTimeout(this.liveTimer);
+    this.liveTimer = null;
     const limit = this.app.settings.bars || 3000;
     const last = this.bars.at(-1)?.time;
     const seconds = parseTf(session.tf).seconds;

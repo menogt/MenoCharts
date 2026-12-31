@@ -15,6 +15,9 @@ import { initPanels } from "./panels.js";
 import { openDataSources } from "./data-sources.js";
 import { ObjectTree, openWorkspaces } from "./workspace-ui.js";
 import { DrawingHistory, Workspaces, workspaceSnapshot, paneShortcut } from "../lib/workspaces.js";
+import {
+  applyOps, defaultOps, diffState, incomingOps, outsideWorkspace, plain, saveOps, sharedOnly, takeoverOps, touchesShared, workspaceOf,
+} from "../lib/state-sync.js";
 import { canChooseSpotMetalFeed } from "../lib/feed-identity.js";
 import { matchHotkey, resolveHotkeys, HOTKEY_META, displayCombo, eventToCombo, DEFAULT_HOTKEYS } from "../lib/hotkeys.js";
 import { createReplaySession, evaluateReplayBar } from "../lib/replay-journal.js";
@@ -24,6 +27,9 @@ import { openMt5BridgeModal, refreshMt5BadgeStatus, syncMt5TopbarBadge } from ".
 
 const $ = (s, el = document) => el.querySelector(s);
 const TF_QUICK = ["1m", "5m", "15m", "1h", "4h", "1D", "1W"];
+const DEMO_STATE = "meno-demo-state";
+const UNSAVED = "meno-unsaved:";
+const KEEPALIVE_MAX = 48 * 1024; // browsers refuse to finish requests over 64 KB once a page has closed
 const LAYOUTS = { 1: 1, "2v": 2, "2h": 2, 3: 3, 4: 4, 6: 6, 8: 8, 16: 16 };
 const DEFAULT_WATCHLISTS = {
   Main: [
@@ -48,6 +54,9 @@ export class App {
     this.saveTimer = null;
     this.drawingHistory = new DrawingHistory();
     this.saveQueue = Promise.resolve();
+    this.synced = {}; // the state as this window last saved or read it
+    this.defaults = []; // defaults the server doesn't have yet
+    this.windowId = newUid();
   }
 
   async init() {
@@ -66,11 +75,8 @@ export class App {
       if (h?.editionLabel) this.editionLabel = h.editionLabel;
     } catch { /* ignore */ }
     try {
-      if (this.demoMode && typeof localStorage !== "undefined") {
-        state = JSON.parse(localStorage.getItem("meno-demo-state") || "{}") || {};
-      } else {
-        state = await api.get("/api/v1/state");
-      }
+      await this.sendUnsaved().catch(() => { /* no storage */ });
+      state = await this.readState();
     } catch {
       /* first run */
     }
@@ -122,6 +128,8 @@ export class App {
     this.state.settings = this.settings;
     this.sanitizeState();
     this.workspaces = new Workspaces(this.state, () => this.captureWorkspace(), (snapshot) => this.restoreWorkspace(snapshot));
+    this.synced = plain(this.state);
+    this.defaults = defaultOps(state, this.synced);
     this.objectTree = new ObjectTree(this, $("#objectTree"));
     document.documentElement.dataset.theme = this.settings.theme;
     this.applyWorkspaceChrome();
@@ -135,39 +143,18 @@ export class App {
     this.checkHealth();
     setInterval(() => this.checkHealth(), 60000);
     if (typeof window !== "undefined") {
-      const flushOnLeave = () => {
-        if (!this.saveTimer) return;
-        clearTimeout(this.saveTimer);
-        this.saveTimer = null;
-        this.state.panes = this.panes.map((p) => p.cfg);
-        this.state.active = this.panes.indexOf(this.active);
-        this.workspaces?.checkpoint();
-        const snapshot = structuredClone(this.state);
-        if (this.demoMode && typeof localStorage !== "undefined") {
-          try { localStorage.setItem("meno-demo-state", JSON.stringify(snapshot)); } catch { /* quota */ }
-          return;
-        }
-        try {
-          fetch("/api/v1/state", {
-            method: "PUT",
-            headers: { "Content-Type": "application/json", "x-qt": "1" },
-            body: JSON.stringify(snapshot),
-            keepalive: true,
-          });
-        } catch { /* ignore */ }
-      };
+      const flushOnLeave = () => this.saveOnLeave();
       window.addEventListener("pagehide", flushOnLeave);
       window.addEventListener("beforeunload", flushOnLeave);
-      window.__menoFlushState = () => {
-        if (this.saveTimer) {
-          clearTimeout(this.saveTimer);
-          this.saveTimer = null;
-          return this.flushState();
-        }
-        this.state.panes = this.panes.map((p) => p.cfg);
-        this.state.active = this.panes.indexOf(this.active);
-        return this.saveQueue;
-      };
+      window.__menoFlushState = () => this.persist(true);
+      // Pick up what other windows saved: at once within this browser, and otherwise (the desktop app
+      // next to a browser tab, for example) when you come back to this window.
+      window.addEventListener("focus", () => this.refreshState());
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) this.refreshState(); });
+      if (typeof BroadcastChannel !== "undefined") {
+        this.stateChannel = new BroadcastChannel("meno-state");
+        this.stateChannel.onmessage = () => this.refreshState();
+      }
     }
   }
 
@@ -206,15 +193,131 @@ export class App {
 
   flushState() {
     clearTimeout(this.saveTimer);
+    this.saveTimer = null;
     this.workspaces?.checkpoint();
-    const state = structuredClone(this.state);
-    if (this.demoMode && typeof localStorage !== "undefined") {
-      try { localStorage.setItem("meno-demo-state", JSON.stringify(state)); } catch { /* quota */ }
-      return this.saveQueue;
-    }
-    this.saveQueue = this.saveQueue.then(() => api.put("/api/v1/state", state))
+    this.saveQueue = this.saveQueue.then(() => this.saveChanges())
       .catch((e) => this.toast(`Couldn't save: ${e.message}`, "err"));
     return this.saveQueue;
+  }
+
+  async readState() {
+    if (!this.demoMode) return api.get("/api/v1/state");
+    return JSON.parse(localStorage.getItem(DEMO_STATE) || "{}") || {};
+  }
+
+  async writeOps(ops, workspace) {
+    if (!this.demoMode) return api.patch("/api/v1/state", { ops, workspace });
+    const stored = await this.readState();
+    if (workspaceOf(stored) !== workspace) throw Object.assign(new Error("Another window opened a different workspace."), { status: 409, data: { workspace: workspaceOf(stored) } });
+    try { localStorage.setItem(DEMO_STATE, JSON.stringify(applyOps(stored, ops))); } catch { /* quota */ }
+  }
+
+  // Send only what this window changed, so windows that are open side by side don't undo each other.
+  async saveChanges() {
+    const next = plain(this.state);
+    let ops = [...this.defaults, ...saveOps(this.synced, next)];
+    if (!ops.length) return;
+    let workspace = workspaceOf(this.synced);
+    for (let tries = 0; ; tries++) {
+      try {
+        await this.writeOps(ops, workspace);
+        break;
+      } catch (e) {
+        if (e.status !== 409 || tries >= 3) throw e;
+        // Another window has a different workspace open. This one was used last, so show this one's.
+        workspace = e.data?.workspace ?? null;
+        ops = [...this.defaults, ...takeoverOps(this.synced, next, workspace)];
+      }
+    }
+    this.synced = next;
+    this.defaults = [];
+    this.leaving = null;
+    try { localStorage.removeItem(UNSAVED + this.windowId); } catch { /* no storage */ }
+    if (touchesShared(ops)) this.stateChannel?.postMessage("saved");
+  }
+
+  // The page is closing: nothing asynchronous will finish except a small keepalive request. Anything
+  // larger waits in this browser and is saved the next time the app opens (sendUnsaved).
+  saveOnLeave() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    this.state.panes = this.panes.map((p) => p.cfg);
+    this.state.active = this.panes.indexOf(this.active);
+    this.workspaces?.checkpoint();
+    const next = plain(this.state);
+    const changes = saveOps(this.synced, next);
+    if (!changes.length) return;
+    const workspace = workspaceOf(this.synced), ops = [...this.defaults, ...changes];
+    if (this.demoMode) {
+      this.writeOps(ops, workspace).catch(() => {});
+      return;
+    }
+    const body = JSON.stringify({ ops, workspace });
+    if (body === this.leaving) return; // beforeunload and pagehide both land here
+    this.leaving = body;
+    const keep = () => { try { localStorage.setItem(UNSAVED + this.windowId, body); } catch { /* quota */ } };
+    if (new Blob([body]).size > KEEPALIVE_MAX) return keep();
+    fetch("/api/v1/state", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "x-qt": "1" },
+      body,
+      keepalive: true,
+    }).catch(keep);
+  }
+
+  async sendUnsaved() {
+    if (this.demoMode || typeof localStorage === "undefined") return;
+    for (const key of Object.keys(localStorage).filter((k) => k.startsWith(UNSAVED))) {
+      try {
+        const { ops, workspace } = JSON.parse(localStorage.getItem(key));
+        try {
+          await this.writeOps(ops, workspace);
+        } catch (e) {
+          if (e.status !== 409) throw e;
+          await this.writeOps(outsideWorkspace(ops, workspace), e.data?.workspace ?? null);
+        }
+        localStorage.removeItem(key);
+      } catch (e) {
+        if (e instanceof SyntaxError || e.status === 400) localStorage.removeItem(key); // it would fail every time
+      }
+    }
+  }
+
+  // Take over what other windows saved. Unsaved changes in this window win.
+  refreshState() {
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => {
+      this.saveQueue = this.saveQueue.then(() => this.mergeRemote()).catch(() => { /* offline: the next focus tries again */ });
+    }, 100);
+  }
+
+  async mergeRemote() {
+    // Never swap a drawing out from under the pointer or an open dialog.
+    const editing = () => this.panes.some((p) => p.isActivelyDrawing?.()) || !$("#modal").classList.contains("hidden");
+    const remote = editing() ? null : await this.readState();
+    if (!remote || editing()) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = setTimeout(() => this.refreshState(), 1000);
+      return;
+    }
+    const local = plain(this.state);
+    if (workspaceOf(local) !== workspaceOf(this.synced)) return; // about to save a workspace switch
+    const theirs = incomingOps(this.synced, remote);
+    if (!theirs.length) return;
+    const mine = sharedOnly(diffState(this.synced, local));
+    applyOps(this.state, [...theirs, ...mine]);
+    applyOps(this.synced, theirs);
+    const drawn = theirs.filter((op) => op.path[0] === "drawings");
+    const symbols = new Set(drawn.some((op) => op.path.length < 2)
+      ? [...this.drawingHistory.bySymbol.keys(), ...this.panes.map((p) => p.drawingSymbol || p.cfg.symbol)]
+      : drawn.map((op) => op.path[1]));
+    for (const symbol of symbols) this.drawingHistory.forget(symbol);
+    for (const p of this.panes) {
+      const symbol = p.drawingSymbol || p.cfg.symbol;
+      if (symbols.has(symbol)) p.drawings.setItems(this.getDrawings(symbol));
+    }
+    if (symbols.size) this.objectTree?.render();
+    this.panels?.onStateSync?.(new Set(theirs.map((op) => op.path[0])));
   }
 
   captureWorkspace() {

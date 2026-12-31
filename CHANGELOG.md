@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-31
+
+### Fixed
+- **Open Windows No Longer Erase Each Other's Work:** Each window now saves only what it changed (`PATCH /api/v1/state`) instead of its whole copy of the state, so drawings, watchlists, settings, strategies, and workspaces changed in two tabs (or the desktop app and a browser) are all kept. Changes appear in other tabs right away, and in other windows when you return to them.
+- **Live Prices Recover After an Outage:** Upstream streams keep retrying after a long disconnect instead of giving up after six attempts, replace connections that died silently (sleep, Wi-Fi change), and report their real status to pages opened during an outage. Charts switch to fast polling at once and fill missed bars when the stream returns.
+- **Correct Higher-Timeframe MT5 Candles:** A timeframe built from a lower one (for example `1h` from `1m`) now streams the true open, high, low, and volume of all stored bars since it opened, instead of starting from the latest bar and adding its volume again on every tick.
+- **Drawing Style Presets Keep Every Setting:** Opacity, fill, text color, font size, bold, and Fibonacci color mode, background, and level colors are saved and restored.
+- **Changes Made Just Before Closing a Tab Are Saved:** Closing sends only the last changes, within the browser's limit for closing pages. Anything larger is kept in the browser and saved on the next start.
+
 ## [1.6.2] - 2026-12-21
 
 ### Added
@@ -67,7 +76,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 - Stabilized offline spot-gold provider tests by stubbing `globalThis.WebSocket` when running in isolated CI environments.
 
-[Unreleased]: https://github.com/menogt/MenoCharts/compare/v1.6.2...HEAD
+[Unreleased]: https://github.com/menogt/MenoCharts/compare/v1.6.3...HEAD
+[1.6.3]: https://github.com/menogt/MenoCharts/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/menogt/MenoCharts/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/menogt/MenoCharts/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/menogt/MenoCharts/compare/v1.5.2...v1.6.0

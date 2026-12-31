@@ -957,6 +957,11 @@ export function editDrawing(app, drawing, { creating = false, save, cancel = () 
             if (form.elements.drawingExtendLeft && typeof s.extendLeft === "boolean") form.elements.drawingExtendLeft.checked = s.extendLeft;
             if (form.elements.drawingExtendRight && typeof s.extendRight === "boolean") form.elements.drawingExtendRight.checked = s.extendRight;
             if (form.elements.drawingFibLevels && Array.isArray(s.levels)) form.elements.drawingFibLevels.value = s.levels.join(", ");
+            if (form.elements.drawingFibMulti && s.fibColorMode) form.elements.drawingFibMulti.checked = s.fibColorMode !== "single";
+            if (form.elements.drawingFibBg && typeof s.fibBackground === "boolean") form.elements.drawingFibBg.checked = s.fibBackground;
+            const grid = form.querySelector("[data-fib-lv-grid]");
+            const levels = grid && (s.levels || s.levelColors) && parseFibLevels(form.elements.drawingFibLevels?.value);
+            if (levels) grid.innerHTML = renderFibLevelColors(levels, s.levelColors || {});
             applyLivePreview();
             return;
           }
