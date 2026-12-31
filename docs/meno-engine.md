@@ -41,8 +41,8 @@ All write requests (`POST`, `PUT`, `PATCH`, `DELETE`) require the `x-qt: 1` head
 | `/api/v1/backtest/optimize` | `POST` | 1D/2D parameter grid sweep (`{ symbol, tf, strategy, grid, sortBy, maxRuns }`). |
 | `/api/v1/backtest/portfolio` | `POST` | Equal-weighted multi-symbol portfolio backtest (`{ symbols, tf, strategy }`) with combined equity curve and per-symbol metrics. |
 | `/api/v1/bridge/symbols` | `GET` | List `MT5:*` datasets ingested through the local MetaTrader 5 bridge. |
-| `/api/v1/bridge/bars` | `POST` | Push broker OHLC history from local MT5 (`{ symbol, tf, bars, broker }`) into `meno-market.db` as `MT5:<SYMBOL>`. |
-| `/api/v1/bridge/tick` | `POST` | Push live MT5 bid/ask ticks (`{ symbol, tf, bid, ask, time, broker }`) into SQLite and broadcast over `/api/v1/ws`. |
+| `/api/v1/bridge/bars` | `POST` | Push broker OHLC history from local MT5 (`{ symbol, tf, bars, broker, utcOffset? }`) into `meno-market.db` as `MT5:<SYMBOL>`. |
+| `/api/v1/bridge/tick` | `POST` | Push live MT5 bid/ask ticks (`{ symbol, tf, bid, ask, time, broker, utcOffset? }`) into SQLite and broadcast over `/api/v1/ws`. |
 
 ---
 
@@ -61,6 +61,11 @@ One zero-dependency RFC 6455 WebSocket per browser tab serves up to 16 simultane
 ---
 
 ## Free Local MetaTrader 5 Bridge
+
+Send `time` as MetaTrader reports it, in the broker's time zone. Bars are stored that way, so 4h and daily candles
+keep the broker's boundaries, and everything the API returns is in UTC. `utcOffset` is how many seconds the
+broker's clock is ahead of UTC right now; without it, the offset is worked out from live ticks. Until it is known,
+times are returned unconverted. Daily and longer bars keep the broker's date.
 
 Run `examples/mt5/meno_mt5_bridge.py` alongside any local Windows MetaTrader 5 terminal (demo or live):
 

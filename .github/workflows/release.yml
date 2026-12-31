@@ -33,6 +33,13 @@ jobs:
           $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
           "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
+      # Early, so a missing changelog entry or a tag for another version stops the release right away.
+      - name: Write release notes from the changelog
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then set -- --tag "${GITHUB_REF_NAME}"; fi
+          node scripts/release-notes.mjs "$@" --out release-notes.md
+
       - name: Run full test suite
         run: npm test
 
@@ -58,6 +65,17 @@ jobs:
             }
             Get-Content "$chk\check.txt"
           }
+
+      - name: Install, open together and uninstall both editions
+        shell: powershell
+        run: ./scripts/test-installers.ps1
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
 
       - name: Upload Standard Setup (for SignPath)
         id: upload-standard-setup
@@ -137,13 +155,18 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Download release notes
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-notes
+          path: ./notes
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          NOTES="Meno Charts ${TAG} — Native Windows WebView2 Desktop App (Standard Edition & MT5 Bridge Edition) + Web Edition.\n\n### Code Signing\nFree code signing is provided by [SignPath.io](https://signpath.io/), using a certificate by the [SignPath Foundation](https://signpath.org/) (see \`docs/CODE-SIGNING-SIGNPATH.md\` and \`PRIVACY.md\`)."
           if [ "${HAS_SIGNPATH}" != "true" ]; then
-            NOTES="${NOTES}\n\n> Note: SignPath Foundation code-signing approval/secrets are pending setup; installers in this release are built transparently on GitHub-hosted \`windows-latest\` runners with SHA-256 checksums below."
+            printf '\n> Note: %s\n' 'SignPath Foundation code-signing approval/secrets are pending setup; installers in this release are built transparently on GitHub-hosted `windows-latest` runners with SHA-256 checksums below.' >> notes/release-notes.md
           fi
-          gh release create "${TAG}" ./release-files/* --repo "${GITHUB_REPOSITORY}" --title "Meno Charts ${TAG}" --notes "$(printf '%b' "${NOTES}")" --latest
+          gh release create "${TAG}" ./release-files/* --repo "${GITHUB_REPOSITORY}" --title "Meno Charts ${TAG}" --notes-file notes/release-notes.md --latest

@@ -20,6 +20,28 @@ jobs:
       - name: Smoke test (real server, real data)
         run: npm run smoke
 
+  # The real page in Chrome or Edge, with simulated MetaTrader data and no network.
+  browser:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Browser checks
+        run: npm run test:browser -- --shots browser-shots
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-shots-${{ matrix.os }}
+          path: browser-shots
+          if-no-files-found: ignore
+
   # Runs the install prompt's own commands on each OS, without an AI agent, from a downloaded
   # archive (no git), the way someone without git would get it.
   install:

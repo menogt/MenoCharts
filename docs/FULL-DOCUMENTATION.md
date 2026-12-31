@@ -1,4 +1,4 @@
-# Meno Charts v1.5.0 — Complete User, Trader & Deployment Documentation
+# Meno Charts — Complete User, Trader & Deployment Documentation
 
 **Meno Charts** by **Menaka / Meno Pixels** (`https://menopixels.studio`) is an open-source (MIT), zero-dependency multi-pane market charting, XAU/USD & Forex analysis, Bar Replay, strategy testing, and MetaTrader 5 terminal built on Node.js (`>= 22.5`), `node:sqlite`, RFC 6455 WebSockets, and Lightweight Charts (Apache 2.0).
 
@@ -22,7 +22,7 @@
 
 ## 1. Editions Comparison
 
-| Capability | Full Windows Desktop (`MenoCharts-Setup`) | Full Web Edition (`MenoCharts-Web`) | Sealed Demo (`Demo-Setup` & `Demo-Web`) |
+| Capability | Windows Desktop (Standard & MT5) | Web Edition (`MENO_WEB_MODE=1`) | Limited preview (`MENO_LIMITED_TEST=1`) |
 | --- | --- | --- | --- |
 | **Chart Panes** | 1–16 panes + full sync | 1–16 panes + full sync | **Up to 2 panes** |
 | **Indicators per Chart** | **Up to 10 per chart** | **Up to 10 per chart** | **Up to 3 per chart** |
@@ -30,48 +30,42 @@
 | **Live Streaming** | Yes (Binance, Deriv, Biquote WS) | Yes | Yes (capped at 4 streams / 2 sockets per IP) |
 | **All 75 Drawing Tools + Pro R:R Sizing** | Yes | Yes | Yes |
 | **FXReplay Bar Replay + Session Jumps** | Yes | Yes | Yes |
-| **Strategy Tester, Optimizer, Portfolio & Scanner** | Yes | Enabled | **Disabled (`403` + stubbed modules)** |
+| **Strategy Tester, Optimizer, Portfolio & Scanner** | Yes | Enabled | **Disabled (`403`)** |
 | **CSV Data Export** | Yes | Yes | **Disabled** |
 | **Custom JS Indicators & Local MT5 Bridge** | Yes (full local files) | Disabled (`403`) | Disabled (`403`) |
 | **Server Alerts & Webhooks** | Yes (SQLite + SSRF-safe webhooks) | Disabled (`403`) | Disabled (`403`) |
-| **User Data Storage** | Local SQLite (`meno-state.db`) | Visitor browser `localStorage` | Local SQLite (Desktop Demo) / Browser (Web Demo) |
-| **Anti-Bypass Protection** | Local 127.0.0.1 isolation | Host/origin allowlist + rate limits | **Compile-time `SEALED_DEMO` + Desktop SHA-256 launcher verification** |
+| **User Data Storage** | Local SQLite (`meno-state.db`) | Visitor browser `localStorage` | Visitor browser `localStorage` |
+| **Anti-Bypass Protection** | Local 127.0.0.1 isolation | Host/origin allowlist + rate limits | Host/origin allowlist + rate limits |
 
 ---
 
 ## 2. Installation & Deployment
 
-### A. Full Windows Desktop Software (`v1.4.0`, Recommended for Traders)
-1. **Installer Wizard (`MenoCharts-Setup-1.4.0-x64.exe`):**
-   - Double-click `MenoCharts-Setup-1.4.0-x64.exe`, choose your install folder (default `%LOCALAPPDATA%\Programs\Meno Charts`), select Start Menu / Desktop shortcuts, and click **Install**.
-   - Supports silent enterprise installation:
+### A. Windows Desktop Software (Recommended for Traders)
+Files are on the [latest release](https://github.com/menogt/MenoCharts/releases/latest) page. `<edition>` is `Standard` or `MT5`; both can be installed and open at the same time.
+1. **Installer (`MenoCharts-<edition>-Setup-<version>-x64.exe`):**
+   - Double-click it and click **Install & Launch**. It installs for your Windows account in `%LOCALAPPDATA%\Programs\Meno Charts` (or `Meno Charts MT5`) and adds Start Menu and Desktop shortcuts. Run a newer one to upgrade.
+   - Add `/S` to install without a window:
      ```bat
-     MenoCharts-Setup-1.4.0-x64.exe /S /D="C:\Apps\Meno Charts"
+     MenoCharts-Standard-Setup-<version>-x64.exe /S
      ```
-   - Personal charts, watchlists, drawings, alerts, templates, and SQLite market cache live safely in `%LOCALAPPDATA%\Meno Charts\data` and are preserved across upgrades or uninstalls (`Uninstall-MenoCharts.cmd`).
-2. **Portable Bundle (`MenoCharts-Portable-1.4.0-x64.zip`):**
-   - Extract anywhere and double-click **`Meno Charts.exe`** (tray icon opens automatically in your browser; double-click tray icon to reopen, right-click to exit).
+   - Personal charts, watchlists, drawings, alerts, templates, and SQLite market cache live safely in `%LOCALAPPDATA%\Meno Charts\data` (or `Meno Charts MT5\data`) and are preserved across upgrades and uninstalls.
+   - Uninstall from **Windows Settings → Apps → Installed apps**, or run `uninstall.cmd` in the install folder.
+2. **Portable Bundle (`MenoCharts-<edition>-Portable-<version>-x64.zip`):**
+   - Extract anywhere and double-click **`Meno Charts.exe`** (or **`Meno Charts MT5.exe`**). It opens in its own window and uses the same data folder as the installed app.
 
-### B. Sealed Demo Edition (`Demo-Setup` Desktop & `Demo-Web`)
-Both Demo packages are compile-time sealed (`SEALED_DEMO = true`, `DEMO_LOCKED = true`, Strategy Tester & Quant math stubbed, Custom JS & MT5 excluded) and cannot be unlocked by changing environment variables:
-- **Demo Windows Installer (`MenoCharts-Demo-Setup-1.4.0-x64.exe`) / Portable (`MenoCharts-Demo-Portable-1.4.0-x64.zip`):**
-  - Verifies SHA-256 hashes of all critical server, engine, and UI files on every launch before booting Node.js; refuses to start if tampered with.
-- **Demo Web (`MenoCharts-Demo-Web-1.4.0.zip` / `dist/meno-charts-demo-web/`):**
-  - **Optional Passcode & Auto-Expiration + Brute-Force Protection:**
-    ```env
-    MENO_TEST_PASSCODE=your-secret-tester-code
-    MENO_TEST_EXPIRES=2026-12-31T23:59:59Z
-    ```
-  - **Quick Tunnel from Your PC (Zero Hosting Cost):**
-    ```powershell
-    cd dist\meno-charts-demo-web
-    $env:MENO_TEST_PASSCODE="demo2026"
-    $env:PORT="3799"
-    node start-demo.js
-    ```
-    Then share `cloudflared tunnel --url http://127.0.0.1:3799` — visitors must enter `demo2026` to unlock.
+### B. Limited Preview for Testers
+`MENO_LIMITED_TEST=1` runs Web Mode with fewer panes, indicators and bars. It can ask for a passcode and stop working on a date:
+```powershell
+$env:MENO_LIMITED_TEST="1"
+$env:MENO_TEST_PASSCODE="your-secret-tester-code"
+$env:MENO_TEST_EXPIRES="2030-12-31T23:59:59Z"
+$env:PORT="3799"
+node server.js
+```
+To share it from your own PC, run `cloudflared tunnel --url http://127.0.0.1:3799` and set `TRUST_PROXY=1`, so visitors are told apart.
 
-### C. Full Public Web Edition (`dist/MenoCharts-Web-1.4.0.zip`)
+### C. Public Web Edition (`MenoCharts-Standard-Web-<version>.zip`)
 Includes `start-web.js`, `Dockerfile`, `render.yaml`, `.env.example`, and `DEPLOY-WEB.md` with `MENO_WEB_MODE=1` active by default.
 
 ### D. Running From Source
@@ -79,7 +73,8 @@ Requires Node.js `>= 22.5`, zero `npm install` needed:
 ```bash
 node server.js --open
 npm test               # Full test suite (security, engine, FXReplay, UI math)
-npm run build:releases # Build Full & Demo Setup.exe, Portable.zip, and Web.zip packages
+npm run test:browser   # The real page in Edge or Chrome, with simulated MT5 data
+npm run build:releases # Build the Standard & MT5 Setup.exe and Portable.zip, and the Web.zip
 ```
 
 ---
@@ -178,7 +173,12 @@ Stream your exact broker's XAU/USD or FX candles and live ticks into Desktop Men
 pip install MetaTrader5
 python examples/mt5/meno_mt5_bridge.py --symbols XAUUSD,EURUSD,GBPUSD --url http://127.0.0.1:3777
 ```
-Optional auth token: set `MENO_BRIDGE_TOKEN=secret` on the server and pass `x-meno-bridge-token: secret` from your bridge script. Chart the pushed feed inside Meno Charts as **`MT5:XAUUSD`**.
+Or attach the `MenoChartsBridge.mq5` Expert Advisor, which needs no Python. Chart the pushed feed inside Meno Charts as **`MT5:XAUUSD`**.
+
+- **Times:** brokers run MetaTrader on their own clock, often UTC+2 in winter and UTC+3 in summer. Meno Charts learns your broker's offset from the bridge or its live ticks and shows the right time, so MT5 charts line up with other feeds, sessions and the economic calendar. 4h and daily candles keep your broker's boundaries. Click the feed badge to see the clock in use.
+- **Gaps:** both bridges send history again after Meno Charts was closed or MetaTrader lost its connection, and replace just-closed candles with the broker's own once a minute. Leave them running.
+- **Upgrading from 1.6.3 or older:** download the EA again from the **MT5 Bridge** window, replace the old file and compile it. The old one keeps working, without filling gaps.
+- **Access token (optional):** set `MENO_BRIDGE_TOKEN=secret` on the server, and `InpBridgeToken` in the EA or `--token secret` for the script.
 
 ---
 
@@ -200,7 +200,8 @@ Optional auth token: set `MENO_BRIDGE_TOKEN=secret` on the server and pass `x-me
 | `MENO_TEST_PASSCODE` | Optional shared passcode screen (`HttpOnly` HMAC cookie) in Limited Test Mode |
 | `MENO_TEST_EXPIRES` | Optional ISO date or Unix timestamp when a Limited Test link expires (`HTTP 410`) |
 | `ALLOWED_HOSTS` / `ALLOWED_ORIGINS` | Comma-separated domain allowlists (supports `*.domain.com`) for Web deployments |
-| `TRUST_PROXY=1` | Read `X-Forwarded-For` IP cleanly behind Nginx / Cloudflare / Render |
+| `TRUST_PROXY` | How many proxies of yours are in front (`1` for just Nginx, Caddy or a tunnel; `2` for Cloudflare then Nginx). Visitors are then told apart by the address that proxy saw in `X-Forwarded-For`. Leave it unset without a proxy |
+| `CLIENT_IP_HEADER` | With `TRUST_PROXY`: take the visitor's address from this header instead, such as `cf-connecting-ip`. Only use one that your proxy always sets itself, and make sure the server can't be reached around that proxy |
 | `MENO_BRIDGE_TOKEN` | Optional secret required on `POST /api/v1/bridge/*` |
 | `ALPACA_KEY_ID`, `ALPACA_SECRET_KEY`, `POLYGON_API_KEY`, `OANDA_TOKEN` | Optional server-side API keys (never sent to browsers) |
 

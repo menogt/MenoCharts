@@ -63,15 +63,16 @@ In GitHub → **menogt/MenoCharts → Settings → Secrets and variables → Act
 
 ## Step 5: Publish a Signed Release
 
-Push a version tag:
+Set the new version in `package.json`, describe it in `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD` (that entry becomes the release notes), then push a version tag:
 
 ```bash
-git tag -a v1.6.0 -m "Release v1.6.0"
-git push origin v1.6.0
+git tag -a vX.Y.Z -m "Release vX.Y.Z"
+git push origin vX.Y.Z
 ```
 
 GitHub Actions will automatically:
-1. Run `npm test` and build the native WebView2 installers on `windows-latest`.
-2. Run `--check` smoke tests on both `Meno Charts.exe` and `Meno Charts MT5.exe`.
-3. Submit both `.exe` installers to **SignPath Foundation** for EV Authenticode signing.
-4. Publish the signed installers, portable ZIPs, web bundle, and `SHA256SUMS.txt` to GitHub Releases.
+1. Write the release notes from the changelog entry. A missing entry, or a tag that doesn't match `package.json`, stops the release here.
+2. Run `npm test` and build the native WebView2 installers on `windows-latest`.
+3. Run `--check` smoke tests on both `Meno Charts.exe` and `Meno Charts MT5.exe`, then install, open and uninstall both editions.
+4. Submit both `.exe` installers to **SignPath Foundation** for EV Authenticode signing.
+5. Publish the signed installers, portable ZIPs, web bundle, and `SHA256SUMS.txt` to GitHub Releases.

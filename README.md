@@ -24,14 +24,14 @@ Meno Charts ships as **two standalone desktop applications** (plus a deployable 
 
 | Edition | Default Feed Mode | Best For | Installer / Package |
 | --- | --- | --- | --- |
-| **Meno Charts Standard Edition** | Standard APIs (Crypto, FX, Stocks, Screener, Heatmap) — switchable to MT5 | Crypto, multi-asset research, web self-hosting & all-market charting | `MenoCharts-Standard-Setup-1.5.0-x64.exe` / `MenoCharts-Standard-Web-1.5.0.zip` |
-| **Meno Charts MT5 Bridge Edition** | Local MetaTrader 5 Bridge (`MT5:XAUUSD`, broker-exact FX/Metals) — switchable to APIs | Forex & Gold (`XAU/USD`) traders wanting exact broker candles & live spreads at \$0 cost | `MenoCharts-MT5-Setup-1.5.0-x64.exe` / `MenoCharts-MT5-Portable-1.5.0-x64.zip` |
+| **Meno Charts Standard Edition** | Standard APIs (Crypto, FX, Stocks, Screener, Heatmap) — switchable to MT5 | Crypto, multi-asset research, web self-hosting & all-market charting | `MenoCharts-Standard-Setup-<version>-x64.exe` / `MenoCharts-Standard-Web-<version>.zip` |
+| **Meno Charts MT5 Bridge Edition** | Local MetaTrader 5 Bridge (`MT5:XAUUSD`, broker-exact FX/Metals) — switchable to APIs | Forex & Gold (`XAU/USD`) traders wanting exact broker candles & live spreads at \$0 cost | `MenoCharts-MT5-Setup-<version>-x64.exe` / `MenoCharts-MT5-Portable-<version>-x64.zip` |
 
-*(Both installers live side-by-side in `Programs\Meno Charts` and `Programs\Meno Charts MT5`.)*
+Download either from the [latest release](https://github.com/menogt/MenoCharts/releases/latest). They install side by side (`Programs\Meno Charts` and `Programs\Meno Charts MT5`), keep separate data, and can be open at the same time.
 
 ---
 
-## Highlights (v1.5.0)
+## Highlights
 
 - **Rich Drawing Customizations & Quick-Style Toolbar:**
   - Floating Quick-Style Toolbar above any selected drawing: **16-color curated trader swatches**, custom hex & color picker, independent **Stroke Color + Opacity (`10–100%`)**, **Fill / Badge Color + Opacity (`0–85%`)**, **Width (`1–4px`)**, **Line Style (`solid / dashed / dotted`)**, **Copy / Duplicate**, **Lock**, **Settings**, and **Delete**.
@@ -63,6 +63,7 @@ npm start
 
 ```bash
 npm test              # Run full automated test suite
+npm run test:browser  # Check the real page in Edge or Chrome
 npm run doctor        # Check reachable market feeds from your connection
 npm run build:releases # Build Standard + MT5 Setup EXEs, Portable ZIPs & Web ZIP
 ```
@@ -77,6 +78,7 @@ npm run build:releases # Build Standard + MT5 Setup EXEs, Portable ZIPs & Web ZI
    - Click **Download MenoChartsBridge.mq5** (or copy from [examples/mt5/MenoChartsBridge.mq5](examples/mt5/MenoChartsBridge.mq5)) to `MT5 → MQL5 → Experts`.
    - In MetaTrader 5 (`Tools → Options → Expert Advisors`), allow WebRequest for `http://127.0.0.1:3777` (or `3778` for MT5 Edition).
    - Compile (`F7`), drag onto an `XAUUSD` chart, and open **`MT5:XAUUSD`**.
+   - Leave it attached: gaps fill themselves after Meno Charts or MetaTrader was closed, and candle times are converted from your broker's time zone.
    - *(Or use **Option 2** right inside the modal to start `examples/mt5/meno_mt5_bridge.py` in 1 click.)*
 
 ---

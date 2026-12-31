@@ -2,11 +2,13 @@
 // One command that proves an install works: offline tests, data-source doctor, live smoke test.
 //   node scripts/check.js
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tests = ['indicators', 'series', 'backtest', 'server', 'reference', 'providers', 'feeds', 'feed-session', 'imports', 'quant', 'drawings', 'elliott', 'workspaces', 'state-sync', 'live-streams'].map((t) => path.join(root, 'test', `${t}.test.js`));
+// Every test file except the one that needs the network, which the smoke test below covers.
+const tests = fs.readdirSync(path.join(root, 'test')).filter((f) => f.endsWith('.test.js') && f !== 'live.test.js').sort().map((f) => path.join(root, 'test', f));
 // Node 20.14+ and 22+: a stuck test fails after 2 minutes, and a test file exits once its tests finish.
 const [major, minor] = process.versions.node.split('.').map(Number);
 const guard = major >= 22 || (major === 20 && minor >= 14) ? ['--test-timeout=120000', '--test-force-exit'] : [];

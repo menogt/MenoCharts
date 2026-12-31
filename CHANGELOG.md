@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-31
+
+### Added
+- **MT5 Gaps Fill Themselves:** The MetaTrader 5 Expert Advisor and the Python bridge send history again after Meno Charts was closed or MetaTrader lost its connection, keep retrying quietly in between, and replace just-closed candles with the broker's own once a minute. Download the EA again from the **MT5 Bridge** window to get this; the old one keeps working.
+- **Checks in a Real Browser and Real Installers:** `npm run test:browser` opens the app in Edge or Chrome with simulated MT5 data, and every release is installed, opened, and uninstalled before it is published.
+
+### Changed
+- **MT5 Charts Show the Right Time:** Brokers run MetaTrader on their own clock, often UTC+2 or UTC+3, so MT5 candles used to be hours off from other feeds, sessions, and the economic calendar. The broker's offset and summer time rule are now worked out automatically and candles are converted to UTC. 4h and daily candles keep the broker's boundaries, and existing drawings on MT5 charts move with their candles. The feed badge shows the clock in use.
+- **Fonts Are Part of the App:** The interface no longer loads fonts from Google, so it looks the same offline and makes no request to Google. `PRIVACY.md` now lists every service the app can contact.
+- **Release Notes Come From This File:** A release stops before building if its changelog entry is missing or its tag doesn't match `package.json`.
+- **`TRUST_PROXY` Is the Number of Your Proxies:** `TRUST_PROXY=1` keeps working behind one proxy. Behind several, set how many there are, or name the header that holds the visitor's address in the new `CLIENT_IP_HEADER`.
+
+### Fixed
+- **Both Desktop Editions Can Be Open Together:** They shared one lock by mistake, so starting the second only brought up the first. Update both editions to get this.
+- **Listed in Windows "Installed Apps":** The installers wrote their entry under a wrong registry name, so Windows never showed Meno Charts there. The wrong entry is removed.
+- **Uninstalling Removes the App Folder:** `uninstall.cmd` left the program files behind. Your charts and settings in `%LOCALAPPDATA%` are still kept.
+- **MT5 Ticks Stay Fast With Long Histories:** Each tick recounted all stored bars of its chart.
+- **Late MT5 Ticks Keep Their Candle's Shape:** A tick for an earlier candle no longer replaces it with a single price.
+- **`scripts/check.js` Runs Every Test:** Six test files were missing from its list.
+
+### Security
+- **Request Limit Can't Be Bypassed:** On public servers behind a proxy, a visitor could send a made-up `X-Forwarded-For` address with each request to get around the per-visitor limit. Only the addresses added by your own proxies count now, and one IPv6 network counts as one visitor.
+
+### Performance
+- **Smaller Downloads on the Web:** Pages, scripts, and API answers are sent compressed (Brotli or gzip) to visitors who are not on the same computer.
+
 ## [1.6.3] - 2026-12-31
 
 ### Fixed
@@ -76,7 +102,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 - Stabilized offline spot-gold provider tests by stubbing `globalThis.WebSocket` when running in isolated CI environments.
 
-[Unreleased]: https://github.com/menogt/MenoCharts/compare/v1.6.3...HEAD
+[Unreleased]: https://github.com/menogt/MenoCharts/compare/v1.6.4...HEAD
+[1.6.4]: https://github.com/menogt/MenoCharts/compare/v1.6.3...v1.6.4
 [1.6.3]: https://github.com/menogt/MenoCharts/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/menogt/MenoCharts/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/menogt/MenoCharts/compare/v1.6.0...v1.6.1
